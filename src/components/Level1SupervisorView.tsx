@@ -289,9 +289,9 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
       }
     >
           {/* Live Shift / Division Pill */}
-          <div className="bg-white rounded-xl border border-blue-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-            <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#DBEAFE] text-[#0F172A] text-sm font-bold border border-blue-300">
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse" />
+          <div className="bg-white rounded-xl border border-blue-200 px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+            <div className="inline-flex items-center gap-2.5 px-3.5 sm:px-4 py-1.5 rounded-xl sm:rounded-full bg-[#DBEAFE] text-[#0F172A] text-sm font-bold border border-blue-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse shrink-0" />
               <span>
                 {supervisorShift} | {divisionLabel} • Duty Hours ({shiftWindow})
               </span>
