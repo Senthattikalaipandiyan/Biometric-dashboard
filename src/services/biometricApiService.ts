@@ -320,6 +320,8 @@ const DEVICE_ID_TO_DIVISION: Record<number, DivisionNumber> = {
   24: 2,
   22: 3,
   23: 4,
+  26: 5,
+  25: 6,
   21: 7,
 };
 
@@ -329,6 +331,8 @@ const DEVICE_NAME_RULES: { pattern: RegExp; division: DivisionNumber }[] = [
   { pattern: /division\s*2\b/i, division: 2 },
   { pattern: /division\s*3\b/i, division: 3 },
   { pattern: /division\s*4\b/i, division: 4 },
+  { pattern: /division\s*5\b/i, division: 5 },
+  { pattern: /division\s*6\b/i, division: 6 },
 ];
 
 function resolveDivision(
