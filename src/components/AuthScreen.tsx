@@ -164,11 +164,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     accessLevel === 1
       ? `Div ${selectedDivision} SO (Division ${selectedDivision})`
       : accessLevel === 2
+      ? 'Senior Officer'
+      : accessLevel === 3
       ? 'MHO'
       : 'Commissioner';
 
-  const mhoUser = users.find((u) => u.access_level === 2);
-  const commissionerUser = users.find((u) => u.access_level === 3);
+  const seniorOfficerUser = users.find(
+    (u) => u.role_title === 'Senior Officer' || u.access_level === 2
+  );
+  const mhoUser = users.find(
+    (u) => u.role_title === 'MHO' || u.access_level === 3
+  );
+  const commissionerUser = users.find(
+    (u) => u.role_title === 'Commissioner' || u.access_level === 4
+  );
 
   return (
     <div className="min-h-screen bg-[#EFF6FF] flex flex-col items-center justify-center p-4 sm:p-6">
@@ -190,8 +199,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
           <div className="p-6">
             {loadError && (
-              <div className="mb-4 p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm font-medium flex items-center gap-2">
-                <AlertCircle className="h-5 w-5 shrink-0" />
+              <div className="mb-4 p-3.5 rounded-lg bg-[#EFF6FF] border border-blue-200 text-[#0F172A] text-sm font-medium flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 text-[#2563EB] shrink-0" />
                 <span>{loadError}</span>
               </div>
             )}
@@ -313,13 +322,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       )}
                     </div>
 
-                    {/* MHO */}
+                    {/* Senior Officer */}
                     <button
                       type="button"
                       onMouseEnter={() => setDivFlyoutOpen(false)}
                       onClick={() => handleSelectRoleOption(2)}
                       className={`w-full px-4 py-2.5 text-left text-[15px] font-semibold transition-colors ${
                         accessLevel === 2
+                          ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                          : 'text-[#0F172A] hover:bg-[#EFF6FF]'
+                      }`}
+                    >
+                      Senior Officer
+                    </button>
+
+                    {/* MHO */}
+                    <button
+                      type="button"
+                      onMouseEnter={() => setDivFlyoutOpen(false)}
+                      onClick={() => handleSelectRoleOption(3)}
+                      className={`w-full px-4 py-2.5 text-left text-[15px] font-semibold transition-colors ${
+                        accessLevel === 3
                           ? 'bg-[#EFF6FF] text-[#1D4ED8]'
                           : 'text-[#0F172A] hover:bg-[#EFF6FF]'
                       }`}
@@ -331,9 +354,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <button
                       type="button"
                       onMouseEnter={() => setDivFlyoutOpen(false)}
-                      onClick={() => handleSelectRoleOption(3)}
+                      onClick={() => handleSelectRoleOption(4)}
                       className={`w-full px-4 py-2.5 text-left text-[15px] font-semibold transition-colors ${
-                        accessLevel === 3
+                        accessLevel === 4
                           ? 'bg-[#EFF6FF] text-[#1D4ED8]'
                           : 'text-[#0F172A] hover:bg-[#EFF6FF]'
                       }`}
@@ -357,7 +380,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         </div>
 
-        {/* Quick Role Sign-In Panel (Div SO with Div 1-7 Hover Flyout, MHO, Commissioner) */}
+        {/* Quick Role Sign-In Panel (Div SO with Div 1-7 Hover Flyout, Senior Officer, MHO, Commissioner) */}
         <div className="lg:col-span-5 bg-white rounded-2xl shadow-sm border border-blue-200 overflow-visible">
           <div className="px-5 py-4 bg-[#DBEAFE] border-b border-blue-200 flex items-center justify-between rounded-t-2xl">
             <div className="flex items-center gap-2">
@@ -367,13 +390,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </h3>
             </div>
             <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-white text-[#1D4ED8] border border-blue-200">
-              3 Roles
+              4 Roles
             </span>
           </div>
 
           <div className="p-4 space-y-3">
             <p className="text-sm font-medium text-slate-700">
-              Hover or click <strong>Div SO</strong> to choose Division 1–7, or click <strong>MHO</strong> / <strong>Commissioner</strong>.
+              Hover or click <strong>Div SO</strong> to choose Division 1–7, or click <strong>Senior Officer</strong>, <strong>MHO</strong>, or <strong>Commissioner</strong>.
             </p>
 
             {/* Div SO Card with Hover / Click Submenu for Div 1 to Div 7 */}
@@ -431,6 +454,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Senior Officer Card */}
+            {seniorOfficerUser && (
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => handlePresetSelect(seniorOfficerUser)}
+                className="w-full text-left p-4 rounded-xl border border-blue-200 bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF]/70 transition-all flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-base font-bold text-[#0F172A]">
+                      {seniorOfficerUser.full_name}
+                    </span>
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full border bg-sky-50 text-sky-900 border-sky-300">
+                      Senior Officer
+                    </span>
+                  </div>
+                  <p className="text-sm font-medium text-slate-700 mt-1">
+                    {seniorOfficerUser.email} • All Divisions (1–7)
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8] shrink-0">
+                  <ShieldCheck className="h-4 w-4" />
+                  Open
+                </span>
+              </button>
+            )}
 
             {/* MHO Card */}
             {mhoUser && (

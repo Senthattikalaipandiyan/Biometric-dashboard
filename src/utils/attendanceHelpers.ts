@@ -178,10 +178,40 @@ export function getRoleTitleByLevel(
     case 1:
       return typeof division === 'number' ? `Div ${division} SO` : 'Div SO';
     case 2:
-      return 'MHO';
+      return 'Senior Officer';
     case 3:
+      return 'MHO';
+    case 4:
       return 'Commissioner';
   }
+}
+
+export function isMhoOrSeniorOfficerRole(
+  user: Pick<UserRoleRecord, 'access_level' | 'role_title'>
+): boolean {
+  return (
+    user.role_title === 'MHO' ||
+    user.role_title === 'Senior Officer' ||
+    user.access_level === 2 ||
+    user.access_level === 3
+  );
+}
+
+export const WORK_CATEGORIES: WorkerCategory[] = [
+  'Sanitary Worker',
+  'Driver',
+  'Supervisor',
+];
+
+export function canEditWorkCategory(
+  user?: Pick<UserRoleRecord, 'access_level' | 'role_title' | 'email'> | null
+): boolean {
+  if (!user) return false;
+  return (
+    user.role_title === 'Senior Officer' ||
+    user.email.trim().toLowerCase() === 'senior.officer@clc.gov.in' ||
+    user.access_level === 2
+  );
 }
 
 export function buildApprovalsFromRecords(
@@ -325,12 +355,12 @@ export function buildDefaultUsers(): UserRoleRecord[] {
     ...divUsers,
     {
       user_id: 'USR-008',
-      employee_id: 'EMP-201',
-      full_name: 'K. Meenakshi',
-      email: 'mho@clc.gov.in',
-      password_hash: 'pw_clc_mho',
+      employee_id: 'EMP-151',
+      full_name: 'S. Karthikeyan',
+      email: 'senior.officer@clc.gov.in',
+      password_hash: 'pw_clc_so',
       access_level: 2,
-      role_title: 'MHO',
+      role_title: 'Senior Officer',
       assigned_division: 'All',
       assigned_department: 'All',
       assigned_shift: 'All',
@@ -338,11 +368,24 @@ export function buildDefaultUsers(): UserRoleRecord[] {
     },
     {
       user_id: 'USR-009',
+      employee_id: 'EMP-201',
+      full_name: 'K. Meenakshi',
+      email: 'mho@clc.gov.in',
+      password_hash: 'pw_clc_mho',
+      access_level: 3,
+      role_title: 'MHO',
+      assigned_division: 'All',
+      assigned_department: 'All',
+      assigned_shift: 'All',
+      account_status: 'Active',
+    },
+    {
+      user_id: 'USR-010',
       employee_id: 'EMP-301',
       full_name: 'M. Subramanian',
       email: 'commissioner@clc.gov.in',
       password_hash: 'pw_clc_commissioner',
-      access_level: 3,
+      access_level: 4,
       role_title: 'Commissioner',
       assigned_division: 'All',
       assigned_department: 'All',

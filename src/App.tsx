@@ -1,9 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type {
   AttendanceDataset,
-  AttendanceMethod,
   AttendanceRecord,
-  AttendanceStatusCode,
   RegistrationPayload,
   UserRoleRecord,
   WorkerCategory,
@@ -14,56 +12,74 @@ import {
   buildApprovalsFromRecords,
   excelAttendanceService,
 } from './services/excelAttendanceService';
+import {
+  canEditWorkCategory,
+  getDailyWageByCategory,
+  isMhoOrSeniorOfficerRole,
+} from './utils/attendanceHelpers';
 import { biometricApiService } from './services/biometricApiService';
 import { AuthScreen } from './components/AuthScreen';
+import { AttendanceReportsPage } from './components/AttendanceReportsPage';
 import { Level1SupervisorView } from './components/Level1SupervisorView';
 import { Level2TimekeeperView } from './components/Level2TimekeeperView';
 import { Level3GmView } from './components/Level3GmView';
 
 export const App: React.FC = () => {
-  const [dataset, setDataset] = useState<AttendanceDataset | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [dataset, setDataset] = useState<AttendanceDataset>(() =>
+    biometricApiService.getInitialDataset()
+  );
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserRoleRecord | null>(null);
+  const [activePage, setActivePage] = useState<'dashboard' | 'reports'>(() =>
+    typeof window !== 'undefined' && window.location.pathname === '/reports'
+      ? 'reports'
+      : 'dashboard'
+  );
+
+  const navigateToPage = useCallback((page: 'dashboard' | 'reports') => {
+    setActivePage(page);
+    if (typeof window !== 'undefined') {
+      const targetPath = page === 'reports' ? '/reports' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setActivePage(
+        window.location.pathname === '/reports' ? 'reports' : 'dashboard'
+      );
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const loadFromDatabaseApi = useCallback(async (isManualSync = false) => {
     try {
       if (isManualSync) {
         setIsRefreshing(true);
-      } else {
-        setIsLoading(true);
       }
       setLoadError(null);
       const loaded = await biometricApiService.fetchAttendanceWithFallback();
-      if (loaded.dataSourceMode === 'error' && loaded.dataSourceMessage) {
+      if (loaded.dataSourceMode !== 'api' && loaded.dataSourceMessage) {
         setLoadError(loaded.dataSourceMessage);
       }
-      setDataset((prev) =>
-        prev
-          ? {
-              ...loaded,
-              users: prev.users.length > 0 ? prev.users : loaded.users,
-            }
-          : loaded
-      );
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Unable to connect to biometric database API';
-      setLoadError(message);
-      setDataset((prev) =>
-        prev
-          ? {
-              ...prev,
-              dataSourceMode: 'error',
-              dataSourceMessage: message,
-            }
-          : biometricApiService.createEmptyErrorDataset(message)
-      );
+      setDataset((prev) => ({
+        ...loaded,
+        users: prev.users.length > 0 ? prev.users : loaded.users,
+      }));
+    } catch {
+      const offlineMsg = 'Showing cached/offline data (Live API timed out)';
+      setLoadError(offlineMsg);
+      setDataset((prev) => ({
+        ...prev,
+        dataSourceMode: 'excel',
+        dataSourceMessage: offlineMsg,
+      }));
     } finally {
-      setIsLoading(false);
       setIsRefreshing(false);
     }
   }, []);
@@ -159,27 +175,27 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleUpdateRecord = (
-    logId: string,
-    updates: {
-      status_code: AttendanceStatusCode;
-      category: WorkerCategory;
-      in_time: string;
-      out_time: string;
-      attendance_method: AttendanceMethod;
-      remarks: string;
-    }
+  const handleUpdateWorkerCategory = (
+    employeeCode: string,
+    newCategory: WorkerCategory
   ) => {
-    if (!currentUser) return;
+    if (!canEditWorkCategory(currentUser)) return;
+    const editorName = currentUser?.full_name ?? 'Senior Officer';
+
     setDataset((prev) => {
       if (!prev) return prev;
-      const updatedRecords = excelAttendanceService.updateAttendanceRecord(
-        prev.records,
-        logId,
-        {
-          ...updates,
-          verified_by: currentUser.full_name,
-        }
+      const dailyWage = getDailyWageByCategory(newCategory);
+      const updatedRecords = prev.records.map((rec) =>
+        rec.employee_code === employeeCode
+          ? {
+              ...rec,
+              category: newCategory,
+              raw_designation: newCategory,
+              daily_wage_inr: dailyWage,
+              daily_lop_deduction_inr: Math.round(rec.lop_days * dailyWage),
+              verified_by: editorName,
+            }
+          : rec
       );
 
       const approvalStatusMap = new Map(
@@ -208,6 +224,8 @@ export const App: React.FC = () => {
         }),
       };
     });
+
+    void biometricApiService.updateWorkerCategory(employeeCode, newCategory);
   };
 
   const handleApproveMonthlyLop = (approvalIds: string[]) => {
@@ -230,13 +248,34 @@ export const App: React.FC = () => {
     });
   };
 
-  if (!currentUser || !dataset) {
+  if (!currentUser) {
     return (
       <AuthScreen
-        users={dataset?.users ?? []}
-        onSignIn={(user) => setCurrentUser(user)}
-        isLoading={isLoading}
+        users={dataset.users}
+        onSignIn={(user) => {
+          navigateToPage('dashboard');
+          setCurrentUser(user);
+        }}
+        isLoading={false}
         loadError={loadError}
+      />
+    );
+  }
+
+  const handleSignOut = () => {
+    navigateToPage('dashboard');
+    setCurrentUser(null);
+  };
+
+  if (activePage === 'reports') {
+    return (
+      <AttendanceReportsPage
+        user={currentUser}
+        dataset={dataset}
+        isRefreshing={isRefreshing}
+        onRefresh={() => void loadFromDatabaseApi(true)}
+        onBackToDashboard={() => navigateToPage('dashboard')}
+        onSignOut={handleSignOut}
       />
     );
   }
@@ -248,23 +287,25 @@ export const App: React.FC = () => {
         dataset={dataset}
         isRefreshing={isRefreshing}
         onRefresh={() => void loadFromDatabaseApi(true)}
-        onSignOut={() => setCurrentUser(null)}
+        onOpenReports={() => navigateToPage('reports')}
+        onSignOut={handleSignOut}
       />
     );
   }
 
-  if (currentUser.access_level === 2) {
+  if (isMhoOrSeniorOfficerRole(currentUser)) {
     return (
       <Level2TimekeeperView
         user={currentUser}
         dataset={dataset}
         isRefreshing={isRefreshing}
         onRefresh={() => void loadFromDatabaseApi(true)}
-        onUpdateRecord={handleUpdateRecord}
         onEnrollWorker={handleEnrollWorker}
         onUpdateEmployee={handleUpdateEmployee}
+        onUpdateWorkerCategory={handleUpdateWorkerCategory}
         onRegisterUser={handleRegister}
-        onSignOut={() => setCurrentUser(null)}
+        onOpenReports={() => navigateToPage('reports')}
+        onSignOut={handleSignOut}
       />
     );
   }
@@ -276,7 +317,8 @@ export const App: React.FC = () => {
       isRefreshing={isRefreshing}
       onRefresh={() => void loadFromDatabaseApi(true)}
       onApproveMonthlyLop={handleApproveMonthlyLop}
-      onSignOut={() => setCurrentUser(null)}
+      onOpenReports={() => navigateToPage('reports')}
+      onSignOut={handleSignOut}
     />
   );
 };

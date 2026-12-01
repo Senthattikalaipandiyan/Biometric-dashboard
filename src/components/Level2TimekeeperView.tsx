@@ -7,6 +7,7 @@ import {
   Download,
   Edit3,
   Eye,
+  FileBarChart2,
   FileWarning,
   Fingerprint,
   RefreshCw,
@@ -21,7 +22,6 @@ import type {
   AttendanceDataset,
   AttendanceMethod,
   AttendanceRecord,
-  AttendanceStatusCode,
   DivisionNumber,
   RegistrationPayload,
   UserRoleRecord,
@@ -33,13 +33,11 @@ import type {
 } from '../types/attendance';
 import {
   ALL_DIVISIONS,
-  calculateLopDays,
-  calculateTotalDuration,
   excelAttendanceService,
   formatDisplayDate,
   formatInr,
-  getStatusLabel,
 } from '../services/excelAttendanceService';
+import { canEditWorkCategory } from '../utils/attendanceHelpers';
 import { AppShell, type SidebarNavItem } from './AppShell';
 import { StatusBadge } from './StatusBadge';
 import { LogDetailsModal } from './LogDetailsModal';
@@ -49,42 +47,30 @@ interface Level2TimekeeperViewProps {
   dataset: AttendanceDataset;
   isRefreshing: boolean;
   onRefresh: () => void;
-  onUpdateRecord: (
-    logId: string,
-    updates: {
-      status_code: AttendanceStatusCode;
-      category: WorkerCategory;
-      in_time: string;
-      out_time: string;
-      attendance_method: AttendanceMethod;
-      remarks: string;
-    }
-  ) => void;
   onEnrollWorker: (payload: WorkerEnrollmentPayload) => AttendanceRecord;
   onUpdateEmployee: (payload: WorkerUpdatePayload) => void;
+  onUpdateWorkerCategory: (
+    employeeCode: string,
+    newCategory: WorkerCategory
+  ) => void;
   onRegisterUser: (payload: RegistrationPayload) => UserRoleRecord;
+  onOpenReports: () => void;
   onSignOut: () => void;
 }
-
-const STATUS_OPTIONS: { code: AttendanceStatusCode; label: string }[] = [
-  { code: 'P', label: 'P — Present (No Salary Cut)' },
-  { code: 'L', label: 'L — Approved Leave (No Salary Cut)' },
-  { code: 'LATE', label: 'LATE — Late Punch-In (No Salary Cut)' },
-  { code: 'HD', label: 'HD — Half-Day (0.5 Day Loss of Pay)' },
-  { code: 'LOP', label: 'LOP — Absent (1.0 Day Loss of Pay)' },
-];
 
 export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
   user,
   dataset,
   isRefreshing,
   onRefresh,
-  onUpdateRecord,
   onEnrollWorker,
   onUpdateEmployee,
+  onUpdateWorkerCategory,
   onRegisterUser,
+  onOpenReports,
   onSignOut,
 }) => {
+  const canEditCategory = canEditWorkCategory(user);
   const [activeNav, setActiveNav] = useState<
     'attendance' | 'lop_records' | 'biometric_logs' | 'registration'
   >('attendance');
@@ -126,17 +112,6 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
   const [viewingRecord, setViewingRecord] = useState<AttendanceRecord | null>(
     null
   );
-  const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(
-    null
-  );
-  const [editStatusCode, setEditStatusCode] =
-    useState<AttendanceStatusCode>('P');
-  const [editCategory, setEditCategory] =
-    useState<WorkerCategory>('Sanitary Worker');
-  const [editInTime, setEditInTime] = useState('06:00 AM');
-  const [editOutTime, setEditOutTime] = useState('02:00 PM');
-  const [editMethod, setEditMethod] = useState<AttendanceMethod>('Finger');
-  const [editRemarks, setEditRemarks] = useState('');
 
   const recordsForSelectedDate = useMemo(() => {
     if (selectedDate === 'ALL') return dataset.records;
@@ -191,6 +166,42 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
     );
   };
 
+  const categoryCounts = useMemo(() => {
+    const base = recordsForSelectedDate.filter((rec) => {
+      const divOk =
+        selectedDivision === 'ALL' ||
+        String(rec.division) === selectedDivision;
+      const genOk = selectedGender === 'ALL' || rec.gender === selectedGender;
+      const methodOk =
+        selectedMethod === 'ALL' || rec.attendance_method === selectedMethod;
+      return divOk && genOk && methodOk && matchesSearchQuery(rec, searchQuery);
+    });
+    return {
+      all: base.length,
+      sanitary: base.filter((r) => r.category === 'Sanitary Worker').length,
+      driver: base.filter((r) => r.category === 'Driver').length,
+      supervisor: base.filter((r) => r.category === 'Supervisor').length,
+    };
+  }, [
+    recordsForSelectedDate,
+    selectedDivision,
+    selectedGender,
+    selectedMethod,
+    searchQuery,
+  ]);
+
+  const handleInlineCategoryChange = (
+    employeeCode: string,
+    workerName: string,
+    newCategory: WorkerCategory
+  ) => {
+    if (!canEditCategory) return;
+    onUpdateWorkerCategory(employeeCode, newCategory);
+    setToastBanner(
+      `Updated Work Category for ${workerName} (${employeeCode}) to ${newCategory}.`
+    );
+  };
+
   const filteredRecords = useMemo(() => {
     return recordsForSelectedDate.filter((rec) => {
       const divOk =
@@ -232,47 +243,6 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
     return dataset.records.filter((rec) => matchesSearchQuery(rec, searchQuery));
   }, [dataset.records, searchQuery]);
 
-  const openEditModal = (rec: AttendanceRecord) => {
-    setEditingRecord(rec);
-    setEditStatusCode(rec.status_code);
-    setEditCategory(rec.category);
-    setEditInTime(rec.in_time);
-    setEditOutTime(rec.out_time);
-    setEditMethod(rec.attendance_method === '--' ? 'Finger' : rec.attendance_method);
-    setEditRemarks(rec.remarks);
-  };
-
-  const handleSaveEdit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingRecord) return;
-    onUpdateRecord(editingRecord.log_id, {
-      status_code: editStatusCode,
-      category: editCategory,
-      in_time: editInTime.trim() || '--:--',
-      out_time: editOutTime.trim() || '--:--',
-      attendance_method: editMethod,
-      remarks: editRemarks,
-    });
-    setToastBanner(
-      `Updated attendance for ${editingRecord.name} (${editingRecord.employee_code})`
-    );
-    setEditingRecord(null);
-  };
-
-  const handleQuickMarkLeave = (rec: AttendanceRecord) => {
-    onUpdateRecord(rec.log_id, {
-      status_code: 'L',
-      category: rec.category,
-      in_time: '--:--',
-      out_time: '--:--',
-      attendance_method: rec.attendance_method,
-      remarks: `Approved leave marked by ${user.full_name}`,
-    });
-    setToastBanner(
-      `Approved leave marked for ${rec.name} (${rec.employee_code}) — no salary cut`
-    );
-  };
-
   const navItems: SidebarNavItem[] = [
     {
       id: 'attendance',
@@ -296,6 +266,11 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
       id: 'registration',
       label: 'Employee Registration',
       icon: <UserPlus className="h-4 w-4" />,
+    },
+    {
+      id: 'reports',
+      label: 'Attendance Reports',
+      icon: <FileBarChart2 className="h-4 w-4" />,
     },
   ];
 
@@ -452,11 +427,8 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
     setPortalPassword('');
   };
 
-  const previewLopDays = calculateLopDays(editStatusCode);
-  const previewWage =
-    editCategory === 'Driver' ? 750 : editCategory === 'Supervisor' ? 850 : 620;
-  const previewDeduction = Math.round(previewLopDays * previewWage);
-  const previewDuration = calculateTotalDuration(editInTime, editOutTime);
+  const isSeniorOfficer =
+    user.role_title === 'Senior Officer' || user.access_level === 2;
 
   const renderMethodLabel = (method: AttendanceMethod) => {
     if (method === 'Face') return 'Face Scan';
@@ -466,20 +438,28 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
 
   return (
     <AppShell
-      pageTitle="Biometric Attendance - MHO View"
+      pageTitle={
+        isSeniorOfficer
+          ? 'Biometric Attendance - Senior Officer View'
+          : 'Biometric Attendance - MHO View'
+      }
       user={user}
-      profileSubtitle="MHO • Central Time Office"
+      profileSubtitle={isSeniorOfficer ? 'Senior Officer' : 'MHO'}
       navItems={navItems}
       activeNavId={activeNav}
-      onSelectNav={(id) =>
+      onSelectNav={(id) => {
+        if (id === 'reports') {
+          onOpenReports();
+          return;
+        }
         setActiveNav(
           id as
             | 'attendance'
             | 'lop_records'
             | 'biometric_logs'
             | 'registration'
-        )
-      }
+        );
+      }}
       searchValue={searchQuery}
       onSearchChange={setSearchQuery}
       searchPlaceholder="Search worker code or name..."
@@ -631,10 +611,16 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
             onChange={(e) => setSelectedCategory(e.target.value)}
             className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
           >
-            <option value="ALL">All Work Categories</option>
-            <option value="Sanitary Worker">Sanitary Worker</option>
-            <option value="Driver">Driver</option>
-            <option value="Supervisor">Supervisor</option>
+            <option value="ALL">
+              All Work Categories ({categoryCounts.all})
+            </option>
+            <option value="Sanitary Worker">
+              Sanitary Worker ({categoryCounts.sanitary})
+            </option>
+            <option value="Driver">Driver ({categoryCounts.driver})</option>
+            <option value="Supervisor">
+              Supervisor ({categoryCounts.supervisor})
+            </option>
           </select>
 
           <select
@@ -689,7 +675,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                 Daily Worker Attendance &amp; Leave Register
               </h3>
               <p className="text-sm font-medium text-slate-700 mt-0.5">
-                Select Change Attendance or Update Details on any worker row to update records.
+                Select Update Details or View Details on any worker row to inspect or update records.
               </p>
             </div>
             <span className="text-sm font-bold text-[#1D4ED8] bg-[#DBEAFE] px-3 py-1 rounded-full">
@@ -744,7 +730,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                       <td className="py-3.5 px-4 font-bold text-[#0F172A] whitespace-nowrap">
                         {rec.name}
                       </td>
-                      <td className="py-3.5 px-4 text-[#0F172A] whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-[15px] font-medium text-[#0F172A] whitespace-nowrap">
                         {rec.category}
                       </td>
                       <td className="py-3.5 px-4 text-[#0F172A]">
@@ -784,22 +770,6 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                             <span>Update Details</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(rec)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold transition-colors"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                            <span>Change Attendance</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickMarkLeave(rec)}
-                            disabled={rec.status_code === 'L'}
-                            className="px-3 py-1.5 rounded-md border border-blue-300 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[13px] font-semibold transition-colors disabled:opacity-45"
-                          >
-                            Mark Approved Leave
                           </button>
                           <button
                             type="button"
@@ -898,10 +868,11 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                       <td className="py-3.5 px-4 text-right">
                         <button
                           type="button"
-                          onClick={() => openEditModal(rec)}
-                          className="px-3 py-1.5 rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[13px] font-semibold"
+                          onClick={() => setViewingRecord(rec)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[#0F172A] text-[13px] font-semibold transition-colors"
                         >
-                          Change Attendance
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>View Details</span>
                         </button>
                       </td>
                     </tr>
@@ -1317,8 +1288,9 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                       className="w-full px-3.5 py-2.5 rounded-lg border border-blue-300 text-[15px] font-medium text-[#0F172A] bg-white"
                     >
                       <option value={1}>Div SO</option>
-                      <option value={2}>MHO</option>
-                      <option value={3}>Commissioner</option>
+                      <option value={2}>Senior Officer</option>
+                      <option value={3}>MHO</option>
+                      <option value={4}>Commissioner</option>
                     </select>
                   </div>
 
@@ -1378,7 +1350,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                 Registered Staff Accounts ({dataset.users.length})
               </h3>
               <p className="text-sm font-medium text-slate-700 mt-0.5">
-                Active Div SO, MHO, and Commissioner staff accounts
+                Active Div SO, Senior Officer, MHO, and Commissioner staff accounts
               </p>
             </div>
             <div className="p-4 space-y-3 max-h-[500px] overflow-y-auto">
@@ -1413,182 +1385,28 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
         </div>
       )}
 
-      {/* Change Attendance Modal */}
-      {editingRecord && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
-          <form
-            onSubmit={handleSaveEdit}
-            className="w-full max-w-xl rounded-2xl bg-white shadow-xl border border-blue-200 overflow-hidden"
-          >
-            <div className="bg-[#1E3A5F] px-6 py-4 text-white flex items-center justify-between">
-              <div>
-                <p className="text-xs text-blue-100 font-semibold uppercase">
-                  Change Attendance • Worker Code {editingRecord.employee_code}
-                </p>
-                <h3 className="text-lg font-bold">
-                  {editingRecord.name} (Division {editingRecord.division})
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingRecord(null)}
-                className="p-1.5 rounded-lg hover:bg-white/15 text-blue-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-semibold text-[#0F172A] mb-1.5">
-                    Attendance Status
-                  </label>
-                  <select
-                    value={editStatusCode}
-                    onChange={(e) =>
-                      setEditStatusCode(e.target.value as AttendanceStatusCode)
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-blue-300 text-[15px] font-medium text-[#0F172A] bg-white"
-                  >
-                    {STATUS_OPTIONS.map((opt) => (
-                      <option key={opt.code} value={opt.code}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-semibold text-[#0F172A] mb-1.5">
-                    Work Category
-                  </label>
-                  <select
-                    value={editCategory}
-                    onChange={(e) =>
-                      setEditCategory(e.target.value as WorkerCategory)
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-blue-300 text-[15px] font-medium text-[#0F172A] bg-white"
-                  >
-                    <option value="Sanitary Worker">Sanitary Worker</option>
-                    <option value="Driver">Driver</option>
-                    <option value="Supervisor">Supervisor</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-sm font-semibold text-[#0F172A] mb-1.5">
-                    Punch In Time
-                  </label>
-                  <input
-                    type="text"
-                    value={editInTime}
-                    onChange={(e) => setEditInTime(e.target.value)}
-                    placeholder="06:00 AM or --:--"
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-blue-300 text-[15px] font-medium text-[#0F172A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-[#0F172A] mb-1.5">
-                    Punch Out Time
-                  </label>
-                  <input
-                    type="text"
-                    value={editOutTime}
-                    onChange={(e) => setEditOutTime(e.target.value)}
-                    placeholder="02:00 PM or --:--"
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-blue-300 text-[15px] font-medium text-[#0F172A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-[#0F172A] mb-1.5">
-                    Scan Type
-                  </label>
-                  <select
-                    value={editMethod}
-                    onChange={(e) =>
-                      setEditMethod(e.target.value as AttendanceMethod)
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-blue-300 text-[15px] font-medium text-[#0F172A] bg-white"
-                  >
-                    <option value="Finger">Fingerprint</option>
-                    <option value="Face">Face Scan</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-[#EFF6FF] border border-blue-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
-                <div>
-                  <span className="text-slate-700 font-medium block text-xs">
-                    Status
-                  </span>
-                  <span className="font-bold text-[#0F172A]">
-                    {getStatusLabel(editStatusCode)}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-700 font-medium block text-xs">
-                    Total Working Hours
-                  </span>
-                  <span className="font-bold text-[#0F172A]">
-                    {previewDuration}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-700 font-medium block text-xs">
-                    Loss of Pay (Days)
-                  </span>
-                  <span className="font-bold text-[#1D4ED8]">
-                    {previewLopDays.toFixed(1)}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-700 font-medium block text-xs">
-                    Salary Cut
-                  </span>
-                  <span className="font-bold text-red-700">
-                    {formatInr(previewDeduction)}
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-[#0F172A] mb-1.5">
-                  Office Remarks
-                </label>
-                <textarea
-                  rows={2}
-                  value={editRemarks}
-                  onChange={(e) => setEditRemarks(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-blue-300 text-[15px] font-medium text-[#0F172A]"
-                  placeholder="Enter reason for change..."
-                />
-              </div>
-            </div>
-
-            <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setEditingRecord(null)}
-                className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-[15px] font-semibold text-[#0F172A] hover:bg-slate-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-5 py-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[15px] font-semibold"
-              >
-                Save Changes
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
       <LogDetailsModal
-        record={viewingRecord}
+        record={
+          viewingRecord
+            ? dataset.records.find((r) => r.log_id === viewingRecord.log_id) ??
+              viewingRecord
+            : null
+        }
+        canEditCategory={canEditCategory}
+        onChangeCategory={
+          canEditCategory
+            ? (empCode, nextCategory) => {
+                const target = dataset.records.find(
+                  (r) => r.employee_code === empCode
+                );
+                handleInlineCategoryChange(
+                  empCode,
+                  target?.name ?? empCode,
+                  nextCategory
+                );
+              }
+            : undefined
+        }
         onClose={() => setViewingRecord(null)}
       />
     </AppShell>

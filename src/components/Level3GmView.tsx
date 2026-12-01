@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  FileBarChart2,
   FileSpreadsheet,
   LayoutDashboard,
   RefreshCw,
@@ -33,6 +34,7 @@ interface Level3GmViewProps {
   isRefreshing: boolean;
   onRefresh: () => void;
   onApproveMonthlyLop: (approvalIds: string[]) => void;
+  onOpenReports: () => void;
   onSignOut: () => void;
 }
 
@@ -42,6 +44,7 @@ export const Level3GmView: React.FC<Level3GmViewProps> = ({
   isRefreshing,
   onRefresh,
   onApproveMonthlyLop,
+  onOpenReports,
   onSignOut,
 }) => {
   const [activeNav, setActiveNav] = useState<
@@ -172,6 +175,11 @@ export const Level3GmView: React.FC<Level3GmViewProps> = ({
       icon: <ClipboardCheck className="h-4 w-4" />,
       badge: pendingApprovals.length,
     },
+    {
+      id: 'reports',
+      label: 'Attendance Reports',
+      icon: <FileBarChart2 className="h-4 w-4" />,
+    },
   ];
 
   const handleApproveAllPending = () => {
@@ -205,9 +213,13 @@ export const Level3GmView: React.FC<Level3GmViewProps> = ({
       profileSubtitle="Commissioner • Plant Operations"
       navItems={navItems}
       activeNavId={activeNav}
-      onSelectNav={(id) =>
-        setActiveNav(id as 'executive' | 'divisions' | 'lop_approval')
-      }
+      onSelectNav={(id) => {
+        if (id === 'reports') {
+          onOpenReports();
+          return;
+        }
+        setActiveNav(id as 'executive' | 'divisions' | 'lop_approval');
+      }}
       searchValue={searchQuery}
       onSearchChange={setSearchQuery}
       searchPlaceholder="Search worker code, name, division..."

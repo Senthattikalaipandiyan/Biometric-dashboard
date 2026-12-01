@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Eye,
+  FileBarChart2,
   Fingerprint,
   History,
   RefreshCw,
@@ -27,6 +28,7 @@ interface Level1SupervisorViewProps {
   dataset: AttendanceDataset;
   isRefreshing: boolean;
   onRefresh: () => void;
+  onOpenReports: () => void;
   onSignOut: () => void;
 }
 
@@ -41,6 +43,7 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
   dataset,
   isRefreshing,
   onRefresh,
+  onOpenReports,
   onSignOut,
 }) => {
   const [activeNav, setActiveNav] = useState<'live' | 'history'>('live');
@@ -129,6 +132,11 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
       label: 'Past Attendance',
       icon: <History className="h-4 w-4" />,
       badge: scopedRecords.length,
+    },
+    {
+      id: 'reports',
+      label: 'Attendance Reports',
+      icon: <FileBarChart2 className="h-4 w-4" />,
     },
   ];
 
@@ -249,7 +257,13 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
       profileSubtitle={`${soRoleLabel} • ${divisionLabel} - ${supervisorShift}`}
       navItems={navItems}
       activeNavId={activeNav}
-      onSelectNav={(id) => setActiveNav(id as 'live' | 'history')}
+      onSelectNav={(id) => {
+        if (id === 'reports') {
+          onOpenReports();
+          return;
+        }
+        setActiveNav(id as 'live' | 'history');
+      }}
       searchValue={searchQuery}
       onSearchChange={setSearchQuery}
       searchPlaceholder="Search worker code or name..."
@@ -274,149 +288,149 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
         </button>
       }
     >
-      {/* Live Shift / Division Pill */}
-      <div className="bg-white rounded-xl border border-blue-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-        <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#DBEAFE] text-[#0F172A] text-sm font-bold border border-blue-300">
-          <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse" />
-          <span>
-            {supervisorShift} | {divisionLabel} • Duty Hours ({shiftWindow})
-          </span>
-        </div>
+          {/* Live Shift / Division Pill */}
+          <div className="bg-white rounded-xl border border-blue-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+            <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#DBEAFE] text-[#0F172A] text-sm font-bold border border-blue-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse" />
+              <span>
+                {supervisorShift} | {divisionLabel} • Duty Hours ({shiftWindow})
+              </span>
+            </div>
 
-        <div className="text-sm text-slate-700 font-medium">
-          Showing workers for{' '}
-          <span className="font-bold text-[#0F172A]">{divisionLabel}</span> •{' '}
-          <span className="font-bold text-[#1D4ED8]">{supervisorShift}</span>
-        </div>
-      </div>
-
-      {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-[#0F172A]">
-              Total Workers
-            </span>
-            <div className="h-9 w-9 rounded-lg bg-[#EFF6FF] flex items-center justify-center text-[#1D4ED8]">
-              <Users className="h-5 w-5" />
+            <div className="text-sm text-slate-700 font-medium">
+              Showing workers for{' '}
+              <span className="font-bold text-[#0F172A]">{divisionLabel}</span> •{' '}
+              <span className="font-bold text-[#1D4ED8]">{supervisorShift}</span>
             </div>
           </div>
-          <p className="text-3xl font-bold text-[#0F172A] mt-2">
-            {kpis.totalWorkers}
-          </p>
-          <p className="text-sm font-medium text-slate-700 mt-1">
-            Workers in {divisionLabel}
-          </p>
-        </div>
 
-        <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-[#0F172A]">Present</span>
-            <div className="h-9 w-9 rounded-lg bg-emerald-50 flex items-center justify-center text-emerald-700">
-              <CheckCircle2 className="h-5 w-5" />
+          {/* 4 KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#0F172A]">
+                  Total Workers
+                </span>
+                <div className="h-9 w-9 rounded-lg bg-[#EFF6FF] flex items-center justify-center text-[#1D4ED8]">
+                  <Users className="h-5 w-5" />
+                </div>
+              </div>
+              <p className="text-3xl font-bold text-[#0F172A] mt-2">
+                {kpis.totalWorkers}
+              </p>
+              <p className="text-sm font-medium text-slate-700 mt-1">
+                Workers in {divisionLabel}
+              </p>
+            </div>
+
+            <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#0F172A]">Present</span>
+                <div className="h-9 w-9 rounded-lg bg-emerald-50 flex items-center justify-center text-emerald-700">
+                  <CheckCircle2 className="h-5 w-5" />
+                </div>
+              </div>
+              <p className="text-3xl font-bold text-emerald-700 mt-2">
+                {kpis.present}
+              </p>
+              <p className="text-sm font-medium text-emerald-800 mt-1">
+                Marked by Fingerprint &amp; Face Scan
+              </p>
+            </div>
+
+            <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#0F172A]">Absent</span>
+                <div className="h-9 w-9 rounded-lg bg-red-50 flex items-center justify-center text-red-700">
+                  <XCircle className="h-5 w-5" />
+                </div>
+              </div>
+              <p className="text-3xl font-bold text-red-700 mt-2">{kpis.absent}</p>
+              <p className="text-sm font-medium text-red-800 mt-1">
+                Absent or on approved leave
+              </p>
+            </div>
+
+            <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#0F172A]">Late</span>
+                <div className="h-9 w-9 rounded-lg bg-amber-50 flex items-center justify-center text-amber-700">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+              </div>
+              <p className="text-3xl font-bold text-amber-800 mt-2">{kpis.late}</p>
+              <p className="text-sm font-medium text-amber-900 mt-1">
+                Late arrival or half-day
+              </p>
             </div>
           </div>
-          <p className="text-3xl font-bold text-emerald-700 mt-2">
-            {kpis.present}
-          </p>
-          <p className="text-sm font-medium text-emerald-800 mt-1">
-            Marked by Fingerprint &amp; Face Scan
-          </p>
-        </div>
 
-        <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-[#0F172A]">Absent</span>
-            <div className="h-9 w-9 rounded-lg bg-red-50 flex items-center justify-center text-red-700">
-              <XCircle className="h-5 w-5" />
+          <div className="bg-white rounded-xl border border-blue-200 shadow-xs overflow-hidden">
+            <div className="px-5 py-4 border-b border-blue-200 bg-[#EFF6FF]/70 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  {activeNav === 'live'
+                    ? 'Daily Worker Attendance List'
+                    : `Past Attendance Records (${divisionLabel})`}
+                </h3>
+                <p className="text-sm font-medium text-[#1D4ED8] mt-0.5">
+                  {divisionLabel} • Driver &amp; Sanitary Worker Attendance
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {activeNav === 'history' && (
+                  <select
+                    value={historyDateFilter}
+                    onChange={(e) => setHistoryDateFilter(e.target.value)}
+                    className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
+                  >
+                    <option value="ALL">All Dates</option>
+                    {dataset.availableDates.map((d) => (
+                      <option key={d} value={d}>
+                        {formatDisplayDate(d)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <select
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value)}
+                  className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
+                >
+                  <option value="ALL">All Work Categories</option>
+                  <option value="Sanitary Worker">Sanitary Worker</option>
+                  <option value="Driver">Driver</option>
+                  <option value="Supervisor">Supervisor</option>
+                </select>
+
+                <select
+                  value={selectedGender}
+                  onChange={(e) => setSelectedGender(e.target.value)}
+                  className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
+                >
+                  <option value="ALL">All Genders</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </select>
+
+                <select
+                  value={selectedMethod}
+                  onChange={(e) => setSelectedMethod(e.target.value)}
+                  className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
+                >
+                  <option value="ALL">All Scan Types</option>
+                  <option value="Finger">Fingerprint</option>
+                  <option value="Face">Face Scan</option>
+                </select>
+              </div>
             </div>
+
+            {activeNav === 'live'
+              ? renderTable(filteredLiveRecords)
+              : renderTable(filteredHistoryRecords)}
           </div>
-          <p className="text-3xl font-bold text-red-700 mt-2">{kpis.absent}</p>
-          <p className="text-sm font-medium text-red-800 mt-1">
-            Absent or on approved leave
-          </p>
-        </div>
-
-        <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-[#0F172A]">Late</span>
-            <div className="h-9 w-9 rounded-lg bg-amber-50 flex items-center justify-center text-amber-700">
-              <AlertTriangle className="h-5 w-5" />
-            </div>
-          </div>
-          <p className="text-3xl font-bold text-amber-800 mt-2">{kpis.late}</p>
-          <p className="text-sm font-medium text-amber-900 mt-1">
-            Late arrival or half-day
-          </p>
-        </div>
-      </div>
-
-      <div className="bg-white rounded-xl border border-blue-200 shadow-xs overflow-hidden">
-        <div className="px-5 py-4 border-b border-blue-200 bg-[#EFF6FF]/70 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-[#0F172A]">
-              {activeNav === 'live'
-                ? 'Daily Worker Attendance List'
-                : `Past Attendance Records (${divisionLabel})`}
-            </h3>
-            <p className="text-sm font-medium text-[#1D4ED8] mt-0.5">
-              {divisionLabel} • Driver &amp; Sanitary Worker Attendance
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {activeNav === 'history' && (
-              <select
-                value={historyDateFilter}
-                onChange={(e) => setHistoryDateFilter(e.target.value)}
-                className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
-              >
-                <option value="ALL">All Dates</option>
-                {dataset.availableDates.map((d) => (
-                  <option key={d} value={d}>
-                    {formatDisplayDate(d)}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <select
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
-            >
-              <option value="ALL">All Work Categories</option>
-              <option value="Sanitary Worker">Sanitary Worker</option>
-              <option value="Driver">Driver</option>
-              <option value="Supervisor">Supervisor</option>
-            </select>
-
-            <select
-              value={selectedGender}
-              onChange={(e) => setSelectedGender(e.target.value)}
-              className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
-            >
-              <option value="ALL">All Genders</option>
-              <option value="Male">Male</option>
-              <option value="Female">Female</option>
-            </select>
-
-            <select
-              value={selectedMethod}
-              onChange={(e) => setSelectedMethod(e.target.value)}
-              className="px-3.5 py-2 rounded-lg border border-blue-300 bg-white text-[15px] font-medium text-[#0F172A]"
-            >
-              <option value="ALL">All Scan Types</option>
-              <option value="Finger">Fingerprint</option>
-              <option value="Face">Face Scan</option>
-            </select>
-          </div>
-        </div>
-
-        {activeNav === 'live'
-          ? renderTable(filteredLiveRecords)
-          : renderTable(filteredHistoryRecords)}
-      </div>
 
       <LogDetailsModal
         record={selectedRecord}

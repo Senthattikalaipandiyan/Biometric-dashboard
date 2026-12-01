@@ -1,4 +1,4 @@
-export type AccessLevel = 1 | 2 | 3;
+export type AccessLevel = 1 | 2 | 3 | 4;
 
 export type AttendanceStatusCode = 'P' | 'LATE' | 'HD' | 'LOP' | 'L';
 

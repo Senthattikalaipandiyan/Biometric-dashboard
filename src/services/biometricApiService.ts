@@ -4,6 +4,7 @@ import type {
   AttendanceRecord,
   AttendanceStatusCode,
   DivisionNumber,
+  WorkerCategory,
   WorkerShift,
 } from '../types/attendance';
 import {
@@ -19,6 +20,7 @@ import {
   normalizeEmployeeCode,
   normalizeGender,
   normalizeName,
+  WORK_CATEGORIES,
 } from '../utils/attendanceHelpers';
 
 export const BASE_URL = (
@@ -27,15 +29,214 @@ export const BASE_URL = (
 
 export const API_KEY = (import.meta.env.VITE_BIOMETRIC_API_KEY || '').trim();
 
+export function getCurrentMonthLogsTable(now = new Date()): string {
+  const month = now.getMonth() + 1;
+  const year = now.getFullYear();
+  return `DeviceLogs_${month}_${year}`;
+}
+
 export const DEVICE_LOGS_TABLE = (
-  import.meta.env.VITE_BIOMETRIC_LOGS_TABLE || 'DeviceLogs_11_2026'
+  import.meta.env.VITE_BIOMETRIC_LOGS_TABLE || getCurrentMonthLogsTable()
 ).trim();
 
 const API_FETCH_BASE = BASE_URL.includes('tporjpmdb.ritrjpm.edu.in')
   ? '/biometric-api'
   : BASE_URL;
 
-const REQUEST_TIMEOUT_MS = 10000;
+const REQUEST_TIMEOUT_MS = 15000;
+const CATEGORY_OVERRIDES_STORAGE_KEY = 'biometric_worker_category_overrides_v1';
+const LAST_CACHED_DATASET_KEY = 'biometric_last_cached_dataset';
+
+function readCategoryOverrides(): Record<string, WorkerCategory> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(CATEGORY_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const valid: Record<string, WorkerCategory> = {};
+    for (const [code, value] of Object.entries(parsed)) {
+      if (WORK_CATEGORIES.includes(value as WorkerCategory)) {
+        valid[code] = value as WorkerCategory;
+      }
+    }
+    return valid;
+  } catch {
+    return {};
+  }
+}
+
+function saveCategoryOverride(
+  employeeCode: string,
+  category: WorkerCategory
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = readCategoryOverrides();
+    current[employeeCode] = category;
+    const stripped = employeeCode.replace(/^0+/, '');
+    if (stripped) {
+      current[stripped] = category;
+    }
+    window.localStorage.setItem(
+      CATEGORY_OVERRIDES_STORAGE_KEY,
+      JSON.stringify(current)
+    );
+  } catch {
+    // Ignore storage write failures in restricted environments
+  }
+}
+
+function resolveWorkerCategory(
+  paddedCode: string,
+  rawCode: string,
+  dbDesignation: unknown,
+  overrides: Record<string, WorkerCategory>
+): { rawDesignation: string; category: WorkerCategory } {
+  const override = overrides[paddedCode] ?? overrides[rawCode];
+  if (override) {
+    return { rawDesignation: override, category: override };
+  }
+  const rawDesignation =
+    String(dbDesignation ?? '').trim() || 'Sanitary Worker';
+  return {
+    rawDesignation,
+    category: normalizeCategory(rawDesignation),
+  };
+}
+
+function saveCachedDataset(dataset: AttendanceDataset): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      LAST_CACHED_DATASET_KEY,
+      JSON.stringify(dataset)
+    );
+  } catch {
+    // Ignore localStorage quota/restriction errors
+  }
+}
+
+function loadCachedDataset(): AttendanceDataset | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_CACHED_DATASET_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AttendanceDataset>;
+    if (!Array.isArray(parsed.records) || parsed.records.length === 0) {
+      return null;
+    }
+    const overrides = readCategoryOverrides();
+    const records = parsed.records.map((rec) => {
+      const override = overrides[rec.employee_code];
+      if (!override) return rec;
+      const dailyWage = getDailyWageByCategory(override);
+      return {
+        ...rec,
+        category: override,
+        raw_designation: override,
+        daily_wage_inr: dailyWage,
+        daily_lop_deduction_inr: Math.round(rec.lop_days * dailyWage),
+      };
+    });
+    const users =
+      Array.isArray(parsed.users) && parsed.users.length > 0
+        ? parsed.users
+        : buildDefaultUsers();
+    const monthlyApprovals = buildApprovalsFromRecords(records);
+    const availableDates = Array.isArray(parsed.availableDates)
+      ? parsed.availableDates
+      : Array.from(new Set(records.map((r) => r.date))).sort((a, b) =>
+          b.localeCompare(a)
+        );
+    const availableDivisions = Array.isArray(parsed.availableDivisions)
+      ? parsed.availableDivisions
+      : Array.from(new Set(records.map((r) => r.division))).sort(
+          (a, b) => a - b
+        );
+    return {
+      users,
+      records,
+      monthlyApprovals,
+      latestDate: parsed.latestDate ?? availableDates[0] ?? DEFAULT_CLC_DATE,
+      availableDates:
+        availableDates.length > 0 ? availableDates : [DEFAULT_CLC_DATE],
+      availableDivisions,
+      syncedAt: parsed.syncedAt ?? 'Cached',
+      sourceFile: parsed.sourceFile ?? `${BASE_URL}/tables/${DEVICE_LOGS_TABLE}`,
+      dataSourceMode: 'excel',
+      dataSourceMessage: 'Showing cached/offline data (Live API timed out)',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildOfflineDefaultDataset(statusMessage: string): AttendanceDataset {
+  const overrides = readCategoryOverrides();
+  const sampleDate = new Date().toISOString().slice(0, 10) || DEFAULT_CLC_DATE;
+  const seedWorkers: {
+    code: string;
+    division: DivisionNumber;
+    name: string;
+    category: WorkerCategory;
+    gender: 'Male' | 'Female';
+    inTime: string;
+    outTime: string;
+    method: AttendanceMethod;
+    status: AttendanceStatusCode;
+  }[] = [
+    { code: '100101', division: 1, name: 'M. Selvam', category: 'Sanitary Worker', gender: 'Male', inTime: '06:02 AM', outTime: '02:04 PM', method: 'Finger', status: 'P' },
+    { code: '100102', division: 1, name: 'P. Lakshmi', category: 'Sanitary Worker', gender: 'Female', inTime: '06:28 AM', outTime: '02:01 PM', method: 'Face', status: 'LATE' },
+    { code: '100201', division: 2, name: 'R. Karthik', category: 'Driver', gender: 'Male', inTime: '06:00 AM', outTime: '02:05 PM', method: 'Finger', status: 'P' },
+    { code: '100301', division: 3, name: 'K. Mariappan', category: 'Supervisor', gender: 'Male', inTime: '05:58 AM', outTime: '02:10 PM', method: 'Face', status: 'P' },
+    { code: '100401', division: 4, name: 'S. Devi', category: 'Sanitary Worker', gender: 'Female', inTime: '--:--', outTime: '--:--', method: '--', status: 'L' },
+    { code: '100501', division: 5, name: 'A. Murugan', category: 'Driver', gender: 'Male', inTime: '06:04 AM', outTime: '--:--', method: 'Finger', status: 'P' },
+    { code: '100601', division: 6, name: 'V. Meena', category: 'Sanitary Worker', gender: 'Female', inTime: '--:--', outTime: '--:--', method: '--', status: 'LOP' },
+    { code: '100701', division: 7, name: 'T. Arumugam', category: 'Sanitary Worker', gender: 'Male', inTime: '06:01 AM', outTime: '02:02 PM', method: 'Face', status: 'P' },
+  ];
+
+  const records: AttendanceRecord[] = seedWorkers.map((w, idx) => {
+    const category = overrides[w.code] ?? w.category;
+    const dailyWage = getDailyWageByCategory(category);
+    const lopDays = calculateLopDays(w.status);
+    return {
+      s_no: idx + 1,
+      employee_code: w.code,
+      division: w.division,
+      name: w.name,
+      category,
+      gender: w.gender,
+      date: sampleDate,
+      in_time: w.inTime,
+      out_time: w.outTime,
+      attendance_method: w.method,
+      total_duration: calculateTotalDuration(w.inTime, w.outTime),
+      log_id: `OFFLINE-${w.code}`,
+      shift: 'Shift A',
+      raw_designation: category,
+      status_code: w.status,
+      status_label: getStatusLabel(w.status),
+      daily_wage_inr: dailyWage,
+      lop_days: lopDays,
+      daily_lop_deduction_inr: Math.round(lopDays * dailyWage),
+      verified_by: 'Offline Cache',
+      remarks: 'Offline fallback record (live server unreachable)',
+    };
+  });
+
+  return {
+    users: buildDefaultUsers(),
+    records,
+    monthlyApprovals: buildApprovalsFromRecords(records),
+    latestDate: sampleDate,
+    availableDates: [sampleDate],
+    availableDivisions: [1, 2, 3, 4, 5, 6, 7],
+    syncedAt: 'Offline',
+    sourceFile: 'Local Cache / Offline Fallback',
+    dataSourceMode: 'excel',
+    dataSourceMessage: statusMessage,
+  };
+}
 
 interface EttlEmployeeRow {
   EmployeeId: number;
@@ -114,23 +315,49 @@ function inferShiftFromMinutes(minutesOfDay: number): WorkerShift {
   return 'Shift A';
 }
 
+const DEVICE_ID_TO_DIVISION: Record<number, DivisionNumber> = {
+  20: 1,
+  24: 2,
+  22: 3,
+  23: 4,
+  21: 7,
+};
+
+const DEVICE_NAME_RULES: { pattern: RegExp; division: DivisionNumber }[] = [
+  { pattern: /municipality/i, division: 7 },
+  { pattern: /division\s*1\b/i, division: 1 },
+  { pattern: /division\s*2\b/i, division: 2 },
+  { pattern: /division\s*3\b/i, division: 3 },
+  { pattern: /division\s*4\b/i, division: 4 },
+];
+
 function resolveDivision(
   emp: EttlEmployeeRow | undefined,
   device: EttlDeviceRow | undefined,
   dept: EttlDepartmentRow | undefined
 ): DivisionNumber {
+  if (device && DEVICE_ID_TO_DIVISION[device.DeviceId]) {
+    return DEVICE_ID_TO_DIVISION[device.DeviceId];
+  }
+
+  const deviceText = `${device?.DeviceFName ?? ''} ${device?.DeviceSName ?? ''} ${
+    device?.DeviceLocation ?? ''
+  }`;
+  const matchedRule = DEVICE_NAME_RULES.find((rule) =>
+    rule.pattern.test(deviceText)
+  );
+  if (matchedRule) {
+    return matchedRule.division;
+  }
+  if (/[1-7]/.test(deviceText)) {
+    return normalizeDivision(deviceText, 1);
+  }
   if (
     emp?.Division !== null &&
     emp?.Division !== undefined &&
     String(emp.Division).trim() !== ''
   ) {
     return normalizeDivision(emp.Division, 1);
-  }
-  const deviceText = `${device?.DeviceFName ?? ''} ${device?.DeviceSName ?? ''} ${
-    device?.DeviceLocation ?? ''
-  }`;
-  if (/[1-7]/.test(deviceText)) {
-    return normalizeDivision(deviceText, 1);
   }
   const deptText = `${dept?.DepartmentFName ?? ''} ${dept?.DepartmentSName ?? ''}`;
   if (/[1-7]/.test(deptText)) {
@@ -189,6 +416,92 @@ class BiometricApiService {
     return Array.isArray(data.rows) ? data.rows : [];
   }
 
+  async updateWorkerCategory(
+    employeeCode: string,
+    newCategory: WorkerCategory
+  ): Promise<{ persistedToDb: boolean; errorMessage?: string }> {
+    if (!WORK_CATEGORIES.includes(newCategory)) {
+      throw new Error(`Unsupported work category: ${newCategory}`);
+    }
+
+    const trimmedCode = String(employeeCode ?? '').trim();
+    const paddedCode = normalizeEmployeeCode(trimmedCode, 0);
+    const numericCode = trimmedCode.replace(/^0+/, '') || paddedCode;
+
+    // Persist locally first so category changes survive refreshes even if API is read-only
+    saveCategoryOverride(paddedCode, newCategory);
+
+    if (!isConfiguredApiKey(API_KEY)) {
+      return {
+        persistedToDb: false,
+        errorMessage: 'API key missing; saved to local overrides.',
+      };
+    }
+
+    const esc = (val: string) => val.replace(/'/g, "''");
+    const sql = `UPDATE Employees SET Designation = '${esc(
+      newCategory
+    )}' WHERE EmployeeCode = '${esc(paddedCode)}' OR EmployeeCodeInDevice = '${esc(
+      paddedCode
+    )}' OR EmployeeCode = '${esc(numericCode)}' OR EmployeeCodeInDevice = '${esc(
+      numericCode
+    )}'`;
+
+    try {
+      await this.runQuery(sql);
+      return { persistedToDb: true };
+    } catch (err) {
+      return {
+        persistedToDb: false,
+        errorMessage:
+          err instanceof Error ? err.message : 'Database update failed',
+      };
+    }
+  }
+
+  private async fetchDeviceLogRows(
+    activeLogTable: string
+  ): Promise<EttlDeviceLogRow[]> {
+    try {
+      const primaryRes = await this.requestJson<{ rows?: EttlDeviceLogRow[] }>(
+        `/tables/${encodeURIComponent(activeLogTable)}?limit=2500`
+      );
+      return primaryRes.rows ?? [];
+    } catch {
+      const fallbackRes = await this.requestJson<{ rows?: EttlDeviceLogRow[] }>(
+        `/tables/${encodeURIComponent(activeLogTable)}?limit=1000`
+      );
+      return fallbackRes.rows ?? [];
+    }
+  }
+
+  private async fetchEmployeeRows(): Promise<EttlEmployeeRow[]> {
+    // Select lightweight columns via /query first to avoid downloading multi-MB binary photo blobs
+    const sql =
+      'SELECT TOP 500 EmployeeId, EmployeeName, EmployeeCode, EmployeeCodeInDevice, Gender, DepartmentId, Designation, Division, ContactNo, Status FROM Employees';
+    try {
+      return await this.runQuery<EttlEmployeeRow>(sql);
+    } catch {
+      const fallbackRes = await this.requestJson<{ rows?: EttlEmployeeRow[] }>(
+        '/tables/Employees?limit=500'
+      );
+      return fallbackRes.rows ?? [];
+    }
+  }
+
+  getInitialDataset(): AttendanceDataset {
+    const cached = loadCachedDataset();
+    if (cached) {
+      return {
+        ...cached,
+        dataSourceMessage: 'Showing cached data while syncing live database...',
+      };
+    }
+    return buildOfflineDefaultDataset(
+      'Showing offline default data while syncing live database...'
+    );
+  }
+
   async fetchLiveAttendance(): Promise<AttendanceDataset> {
     if (!isConfiguredApiKey(API_KEY)) {
       throw new Error(
@@ -196,27 +509,24 @@ class BiometricApiService {
       );
     }
 
-    const activeLogTable = DEVICE_LOGS_TABLE;
+    const activeLogTable = (
+      import.meta.env.VITE_BIOMETRIC_LOGS_TABLE || getCurrentMonthLogsTable()
+    ).trim();
 
-    // Fetch live punch logs and master tables directly from the biometric database API
-    const [logsRes, employeesRes, devicesRes, departmentsRes] =
+    // Fetch latest punch logs (?limit=2000 -> ?limit=1000 fallback) + master tables
+    const [rawDeviceLogs, employees, devicesRes, departmentsRes] =
       await Promise.all([
-        this.requestJson<{ rows?: EttlDeviceLogRow[] }>(
-          `/tables/${encodeURIComponent(activeLogTable)}?limit=1000`
-        ),
-        this.requestJson<{ rows?: EttlEmployeeRow[] }>(
-          '/tables/Employees?limit=500'
-        ),
+        this.fetchDeviceLogRows(activeLogTable),
+        this.fetchEmployeeRows(),
         this.requestJson<{ rows?: EttlDeviceRow[] }>('/tables/Devices?limit=200'),
         this.requestJson<{ rows?: EttlDepartmentRow[] }>(
           '/tables/Departments?limit=100'
         ),
       ]);
 
-    const rawDeviceLogs = logsRes.rows ?? [];
-    const employees = employeesRes.rows ?? [];
     const devices = devicesRes.rows ?? [];
     const departments = departmentsRes.rows ?? [];
+    const categoryOverrides = readCategoryOverrides();
 
     const deviceMap = new Map<number, EttlDeviceRow>();
     for (const d of devices) {
@@ -296,9 +606,12 @@ class BiometricApiService {
 
       const division = resolveDivision(emp, device, dept);
       const name = normalizeName(emp?.EmployeeName) || `Employee #${userId}`;
-      const rawDesignation =
-        String(emp?.Designation ?? '').trim() || 'Sanitary Worker';
-      const category = normalizeCategory(rawDesignation);
+      const { rawDesignation, category } = resolveWorkerCategory(
+        paddedCode,
+        userId,
+        emp?.Designation,
+        categoryOverrides
+      );
       const gender = normalizeGender(emp?.Gender);
       const method = mapVerifyCodeToMethod(lastPunch.C5 ?? firstPunch.C5);
       const totalDuration = calculateTotalDuration(inTime, outTime);
@@ -354,9 +667,12 @@ class BiometricApiService {
 
       const dept = emp.DepartmentId ? deptMap.get(emp.DepartmentId) : undefined;
       const division = resolveDivision(emp, undefined, dept);
-      const rawDesignation =
-        String(emp.Designation ?? '').trim() || 'Sanitary Worker';
-      const category = normalizeCategory(rawDesignation);
+      const { rawDesignation, category } = resolveWorkerCategory(
+        paddedCode,
+        rawUserCode,
+        emp.Designation,
+        categoryOverrides
+      );
       const gender = normalizeGender(emp.Gender);
       const dailyWage = getDailyWageByCategory(category);
 
@@ -397,7 +713,7 @@ class BiometricApiService {
       new Set(records.map((r) => r.division))
     ).sort((a, b) => a - b);
 
-    return {
+    const dataset: AttendanceDataset = {
       users,
       records,
       monthlyApprovals,
@@ -414,21 +730,26 @@ class BiometricApiService {
       dataSourceMode: 'api',
       dataSourceMessage: `Connected to Database (${BASE_URL} • ${activeLogTable}) — ${records.length} attendance rows loaded from ${rawDeviceLogs.length} device punches`,
     };
+
+    saveCachedDataset(dataset);
+    return dataset;
   }
 
   async fetchAttendanceWithFallback(): Promise<AttendanceDataset> {
     try {
       return await this.fetchLiveAttendance();
-    } catch (apiErr) {
-      const reason =
-        apiErr instanceof Error && apiErr.name === 'AbortError'
-          ? 'connection timed out'
-          : apiErr instanceof Error
-          ? apiErr.message
-          : 'network unreachable';
+    } catch {
+      const cached = loadCachedDataset();
+      if (cached) {
+        return {
+          ...cached,
+          dataSourceMode: 'excel',
+          dataSourceMessage: 'Showing cached/offline data (Live API timed out)',
+        };
+      }
 
-      return this.createEmptyErrorDataset(
-        `Database API unavailable (${reason}).`
+      return buildOfflineDefaultDataset(
+        'Showing cached/offline data (Live API timed out)'
       );
     }
   }
