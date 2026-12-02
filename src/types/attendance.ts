@@ -53,6 +53,7 @@ export interface AttendanceRecord {
 
   // Supporting workflow & payroll/approval fields
   log_id: string;
+  lastPunchTimestamp?: string;
   shift: WorkerShift;
   raw_designation: string;
   father_or_husband_name?: string;

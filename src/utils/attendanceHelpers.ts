@@ -203,6 +203,8 @@ export const WORK_CATEGORIES: WorkerCategory[] = [
   'Supervisor',
 ];
 
+export const WORKER_GENDERS: WorkerGender[] = ['Male', 'Female'];
+
 export function canEditWorkCategory(
   user?: Pick<UserRoleRecord, 'access_level' | 'role_title' | 'email'> | null
 ): boolean {
@@ -212,6 +214,33 @@ export function canEditWorkCategory(
     user.email.trim().toLowerCase() === 'senior.officer@clc.gov.in' ||
     user.access_level === 2
   );
+}
+
+export function getPunchSortEpoch(record: AttendanceRecord): number {
+  if (record.lastPunchTimestamp) {
+    const parsed = Date.parse(record.lastPunchTimestamp);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  const outMins = parseTimeToMinutes(record.out_time);
+  const inMins = parseTimeToMinutes(record.in_time);
+  const bestMins = outMins ?? inMins;
+  if (bestMins !== null && /^\d{4}-\d{2}-\d{2}$/.test(record.date)) {
+    const baseMs = Date.parse(`${record.date}T00:00:00Z`);
+    if (!Number.isNaN(baseMs)) {
+      return baseMs + bestMins * 60 * 1000;
+    }
+  }
+  return 0;
+}
+
+export function sortRecordsByLatestPunchDesc(
+  records: AttendanceRecord[]
+): AttendanceRecord[] {
+  return [...records].sort((a, b) => {
+    const diff = getPunchSortEpoch(b) - getPunchSortEpoch(a);
+    if (diff !== 0) return diff;
+    return a.employee_code.localeCompare(b.employee_code);
+  });
 }
 
 export function buildApprovalsFromRecords(

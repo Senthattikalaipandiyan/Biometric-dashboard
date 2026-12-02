@@ -4,7 +4,6 @@ import type {
   AttendanceRecord,
   RegistrationPayload,
   UserRoleRecord,
-  WorkerCategory,
   WorkerEnrollmentPayload,
   WorkerUpdatePayload,
 } from './types/attendance';
@@ -12,11 +11,7 @@ import {
   buildApprovalsFromRecords,
   excelAttendanceService,
 } from './services/excelAttendanceService';
-import {
-  canEditWorkCategory,
-  getDailyWageByCategory,
-  isMhoOrSeniorOfficerRole,
-} from './utils/attendanceHelpers';
+import { isMhoOrSeniorOfficerRole } from './utils/attendanceHelpers';
 import { biometricApiService } from './services/biometricApiService';
 import { AuthScreen } from './components/AuthScreen';
 import { AttendanceReportsPage } from './components/AttendanceReportsPage';
@@ -141,7 +136,9 @@ export const App: React.FC = () => {
     return created;
   };
 
-  const handleUpdateEmployee = (payload: WorkerUpdatePayload) => {
+  const handleUpdateEmployee = async (
+    payload: WorkerUpdatePayload
+  ): Promise<{ persistedToDb: boolean; errorMessage?: string }> => {
     setDataset((prev) => {
       if (!prev) return prev;
       const updatedRecords = excelAttendanceService.updateEmployeeProfile(
@@ -173,59 +170,15 @@ export const App: React.FC = () => {
         }),
       };
     });
-  };
 
-  const handleUpdateWorkerCategory = (
-    employeeCode: string,
-    newCategory: WorkerCategory
-  ) => {
-    if (!canEditWorkCategory(currentUser)) return;
-    const editorName = currentUser?.full_name ?? 'Senior Officer';
-
-    setDataset((prev) => {
-      if (!prev) return prev;
-      const dailyWage = getDailyWageByCategory(newCategory);
-      const updatedRecords = prev.records.map((rec) =>
-        rec.employee_code === employeeCode
-          ? {
-              ...rec,
-              category: newCategory,
-              raw_designation: newCategory,
-              daily_wage_inr: dailyWage,
-              daily_lop_deduction_inr: Math.round(rec.lop_days * dailyWage),
-              verified_by: editorName,
-            }
-          : rec
-      );
-
-      const approvalStatusMap = new Map(
-        prev.monthlyApprovals.map((a) => [
-          a.employee_code,
-          {
-            gm_approval_status: a.gm_approval_status,
-            approved_by: a.approved_by,
-          },
-        ])
-      );
-
-      const updatedApprovals = buildApprovalsFromRecords(
-        updatedRecords,
-        approvalStatusMap
-      );
-
-      return {
-        ...prev,
-        records: updatedRecords,
-        monthlyApprovals: updatedApprovals,
-        syncedAt: new Date().toLocaleTimeString('en-IN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
-      };
-    });
-
-    void biometricApiService.updateWorkerCategory(employeeCode, newCategory);
+    return await biometricApiService.updateEmployeeProfile(
+      payload.employee_code,
+      {
+        name: payload.name,
+        category: payload.category,
+        gender: payload.gender,
+      }
+    );
   };
 
   const handleApproveMonthlyLop = (approvalIds: string[]) => {
@@ -302,7 +255,6 @@ export const App: React.FC = () => {
         onRefresh={() => void loadFromDatabaseApi(true)}
         onEnrollWorker={handleEnrollWorker}
         onUpdateEmployee={handleUpdateEmployee}
-        onUpdateWorkerCategory={handleUpdateWorkerCategory}
         onRegisterUser={handleRegister}
         onOpenReports={() => navigateToPage('reports')}
         onSignOut={handleSignOut}

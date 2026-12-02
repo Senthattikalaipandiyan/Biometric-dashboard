@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -37,7 +37,7 @@ import {
   formatDisplayDate,
   formatInr,
 } from '../services/excelAttendanceService';
-import { canEditWorkCategory } from '../utils/attendanceHelpers';
+import { sortRecordsByLatestPunchDesc } from '../utils/attendanceHelpers';
 import { AppShell, type SidebarNavItem } from './AppShell';
 import { StatusBadge } from './StatusBadge';
 import { LogDetailsModal } from './LogDetailsModal';
@@ -48,11 +48,9 @@ interface Level2TimekeeperViewProps {
   isRefreshing: boolean;
   onRefresh: () => void;
   onEnrollWorker: (payload: WorkerEnrollmentPayload) => AttendanceRecord;
-  onUpdateEmployee: (payload: WorkerUpdatePayload) => void;
-  onUpdateWorkerCategory: (
-    employeeCode: string,
-    newCategory: WorkerCategory
-  ) => void;
+  onUpdateEmployee: (
+    payload: WorkerUpdatePayload
+  ) => Promise<{ persistedToDb: boolean; errorMessage?: string }>;
   onRegisterUser: (payload: RegistrationPayload) => UserRoleRecord;
   onOpenReports: () => void;
   onSignOut: () => void;
@@ -65,12 +63,10 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
   onRefresh,
   onEnrollWorker,
   onUpdateEmployee,
-  onUpdateWorkerCategory,
   onRegisterUser,
   onOpenReports,
   onSignOut,
 }) => {
-  const canEditCategory = canEditWorkCategory(user);
   const [activeNav, setActiveNav] = useState<
     'attendance' | 'lop_records' | 'biometric_logs' | 'registration'
   >('attendance');
@@ -108,6 +104,10 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
   const [selectedMethod, setSelectedMethod] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState(dataset.latestDate);
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    setSelectedDate(dataset.latestDate);
+  }, [dataset.latestDate]);
 
   const [viewingRecord, setViewingRecord] = useState<AttendanceRecord | null>(
     null
@@ -190,36 +190,26 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
     searchQuery,
   ]);
 
-  const handleInlineCategoryChange = (
-    employeeCode: string,
-    workerName: string,
-    newCategory: WorkerCategory
-  ) => {
-    if (!canEditCategory) return;
-    onUpdateWorkerCategory(employeeCode, newCategory);
-    setToastBanner(
-      `Updated Work Category for ${workerName} (${employeeCode}) to ${newCategory}.`
-    );
-  };
-
   const filteredRecords = useMemo(() => {
-    return recordsForSelectedDate.filter((rec) => {
-      const divOk =
-        selectedDivision === 'ALL' ||
-        String(rec.division) === selectedDivision;
-      const catOk =
-        selectedCategory === 'ALL' || rec.category === selectedCategory;
-      const genOk = selectedGender === 'ALL' || rec.gender === selectedGender;
-      const methodOk =
-        selectedMethod === 'ALL' || rec.attendance_method === selectedMethod;
-      return (
-        divOk &&
-        catOk &&
-        genOk &&
-        methodOk &&
-        matchesSearchQuery(rec, searchQuery)
-      );
-    });
+    return sortRecordsByLatestPunchDesc(
+      recordsForSelectedDate.filter((rec) => {
+        const divOk =
+          selectedDivision === 'ALL' ||
+          String(rec.division) === selectedDivision;
+        const catOk =
+          selectedCategory === 'ALL' || rec.category === selectedCategory;
+        const genOk = selectedGender === 'ALL' || rec.gender === selectedGender;
+        const methodOk =
+          selectedMethod === 'ALL' || rec.attendance_method === selectedMethod;
+        return (
+          divOk &&
+          catOk &&
+          genOk &&
+          methodOk &&
+          matchesSearchQuery(rec, searchQuery)
+        );
+      })
+    );
   }, [
     recordsForSelectedDate,
     selectedDivision,
@@ -319,7 +309,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
     setFormGender('Male');
   };
 
-  const handleWorkerMasterSubmit = (e: React.FormEvent) => {
+  const handleWorkerMasterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
     setRegSuccess(null);
@@ -357,7 +347,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
         gender: formGender,
       });
 
-      const msg = `Employee ${created.employee_code} (${created.name}) registered in Division ${created.division} • ${created.shift}`;
+      const msg = `Employee ${created.employee_code} (${created.name}) registered in Division ${created.division}`;
       setRegSuccess(msg);
       setToastBanner(msg);
       resetRegisterNewForm();
@@ -369,7 +359,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
       return;
     }
 
-    onUpdateEmployee({
+    const result = await onUpdateEmployee({
       employee_code: formEmpCode,
       name: formName,
       division: formDivision,
@@ -378,7 +368,10 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
       gender: formGender,
     });
 
-    const msg = `Employee ${formEmpCode} details & shift updated successfully`;
+    const storageNote = result.persistedToDb
+      ? 'Saved to eSSL SQL Server database.'
+      : 'Saved to local browser storage (SQL Server API unavailable).';
+    const msg = `Employee ${formEmpCode} details updated successfully. ${storageNote}`;
     setRegSuccess(msg);
     setToastBanner(msg);
   };
@@ -713,13 +706,13 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredRecords.map((rec) => (
+                  filteredRecords.map((rec, idx) => (
                     <tr
                       key={rec.log_id}
                       className="hover:bg-[#EFF6FF]/70 transition-colors"
                     >
                       <td className="py-3.5 px-4 font-semibold text-[#0F172A]">
-                        {rec.s_no}
+                        {idx + 1}
                       </td>
                       <td className="py-3.5 px-4 font-mono font-bold text-[#1D4ED8]">
                         {rec.employee_code}
@@ -733,7 +726,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                       <td className="py-3.5 px-4 text-[15px] font-medium text-[#0F172A] whitespace-nowrap">
                         {rec.category}
                       </td>
-                      <td className="py-3.5 px-4 text-[#0F172A]">
+                      <td className="py-3.5 px-4 text-[15px] font-medium text-[#0F172A] whitespace-nowrap">
                         {rec.gender}
                       </td>
                       <td className="py-3.5 px-4 text-[#0F172A] whitespace-nowrap">
@@ -980,7 +973,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                   Employee Registration &amp; Details Update
                 </h3>
                 <p className="text-sm font-medium text-slate-700 mt-0.5">
-                  Add new workers or update Division and Shift details (punch times come automatically from biometric devices).
+                  Add new workers or update Division and Work Category details (punch times come automatically from biometric devices).
                 </p>
               </div>
 
@@ -1079,7 +1072,7 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
                               key={emp.employee_code}
                               value={emp.employee_code}
                             >
-                              {emp.employee_code} — {emp.name} (Div {emp.division} • {emp.shift})
+                              {emp.employee_code} — {emp.name} (Division {emp.division})
                             </option>
                           ))}
                         </select>
@@ -1391,21 +1384,6 @@ export const Level2TimekeeperView: React.FC<Level2TimekeeperViewProps> = ({
             ? dataset.records.find((r) => r.log_id === viewingRecord.log_id) ??
               viewingRecord
             : null
-        }
-        canEditCategory={canEditCategory}
-        onChangeCategory={
-          canEditCategory
-            ? (empCode, nextCategory) => {
-                const target = dataset.records.find(
-                  (r) => r.employee_code === empCode
-                );
-                handleInlineCategoryChange(
-                  empCode,
-                  target?.name ?? empCode,
-                  nextCategory
-                );
-              }
-            : undefined
         }
         onClose={() => setViewingRecord(null)}
       />

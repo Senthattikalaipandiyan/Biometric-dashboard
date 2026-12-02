@@ -5,7 +5,7 @@ import type {
   AttendanceStatusCode,
   DivisionNumber,
   WorkerCategory,
-  WorkerShift,
+  WorkerGender,
 } from '../types/attendance';
 import {
   buildApprovalsFromRecords,
@@ -20,7 +20,9 @@ import {
   normalizeEmployeeCode,
   normalizeGender,
   normalizeName,
+  sortRecordsByLatestPunchDesc,
   WORK_CATEGORIES,
+  WORKER_GENDERS,
 } from '../utils/attendanceHelpers';
 
 export const BASE_URL = (
@@ -44,19 +46,33 @@ const API_FETCH_BASE = BASE_URL.includes('tporjpmdb.ritrjpm.edu.in')
   : BASE_URL;
 
 const REQUEST_TIMEOUT_MS = 15000;
-const CATEGORY_OVERRIDES_STORAGE_KEY = 'biometric_worker_category_overrides_v1';
+const DUPLICATE_PUNCH_COOLDOWN_MS = 60_000;
+const EMPLOYEE_OVERRIDES_STORAGE_KEY = 'biometric_employee_overrides';
 const LAST_CACHED_DATASET_KEY = 'biometric_last_cached_dataset';
 
-function readCategoryOverrides(): Record<string, WorkerCategory> {
+export interface EmployeeProfileOverride {
+  category?: WorkerCategory;
+  gender?: WorkerGender;
+}
+
+function readEmployeeOverrides(): Record<string, EmployeeProfileOverride> {
   if (typeof window === 'undefined') return {};
   try {
-    const raw = window.localStorage.getItem(CATEGORY_OVERRIDES_STORAGE_KEY);
+    const raw = window.localStorage.getItem(EMPLOYEE_OVERRIDES_STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const valid: Record<string, WorkerCategory> = {};
-    for (const [code, value] of Object.entries(parsed)) {
-      if (WORK_CATEGORIES.includes(value as WorkerCategory)) {
-        valid[code] = value as WorkerCategory;
+    const parsed = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+    const valid: Record<string, EmployeeProfileOverride> = {};
+    for (const [code, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const override: EmployeeProfileOverride = {};
+      if (WORK_CATEGORIES.includes(entry.category as WorkerCategory)) {
+        override.category = entry.category as WorkerCategory;
+      }
+      if (WORKER_GENDERS.includes(entry.gender as WorkerGender)) {
+        override.gender = entry.gender as WorkerGender;
+      }
+      if (override.category || override.gender) {
+        valid[code] = override;
       }
     }
     return valid;
@@ -65,20 +81,22 @@ function readCategoryOverrides(): Record<string, WorkerCategory> {
   }
 }
 
-function saveCategoryOverride(
-  employeeCode: string,
-  category: WorkerCategory
+function saveEmployeeOverride(
+  keys: string[],
+  updates: EmployeeProfileOverride
 ): void {
   if (typeof window === 'undefined') return;
   try {
-    const current = readCategoryOverrides();
-    current[employeeCode] = category;
-    const stripped = employeeCode.replace(/^0+/, '');
-    if (stripped) {
-      current[stripped] = category;
+    const current = readEmployeeOverrides();
+    for (const key of keys) {
+      current[key] = {
+        ...current[key],
+        ...(updates.category ? { category: updates.category } : {}),
+        ...(updates.gender ? { gender: updates.gender } : {}),
+      };
     }
     window.localStorage.setItem(
-      CATEGORY_OVERRIDES_STORAGE_KEY,
+      EMPLOYEE_OVERRIDES_STORAGE_KEY,
       JSON.stringify(current)
     );
   } catch {
@@ -86,22 +104,54 @@ function saveCategoryOverride(
   }
 }
 
-function resolveWorkerCategory(
-  paddedCode: string,
-  rawCode: string,
-  dbDesignation: unknown,
-  overrides: Record<string, WorkerCategory>
-): { rawDesignation: string; category: WorkerCategory } {
-  const override = overrides[paddedCode] ?? overrides[rawCode];
-  if (override) {
-    return { rawDesignation: override, category: override };
+function clearEmployeeOverride(keys: string[], updates: EmployeeProfileOverride): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = readEmployeeOverrides();
+    let changed = false;
+    for (const key of keys) {
+      const existing = current[key];
+      if (!existing) continue;
+      if (updates.category) delete existing.category;
+      if (updates.gender) delete existing.gender;
+      if (!existing.category && !existing.gender) {
+        delete current[key];
+      }
+      changed = true;
+    }
+    if (changed) {
+      window.localStorage.setItem(
+        EMPLOYEE_OVERRIDES_STORAGE_KEY,
+        JSON.stringify(current)
+      );
+    }
+  } catch {
+    // Ignore storage write failures
   }
+}
+
+function resolveWorkerProfile(
+  lookupKeys: string[],
+  dbDesignation: unknown,
+  dbGender: unknown,
+  overrides: Record<string, EmployeeProfileOverride>
+): { rawDesignation: string; category: WorkerCategory; gender: WorkerGender } {
+  let override: EmployeeProfileOverride | undefined;
+  for (const key of lookupKeys) {
+    if (overrides[key]) {
+      override = overrides[key];
+      break;
+    }
+  }
+
   const rawDesignation =
-    String(dbDesignation ?? '').trim() || 'Sanitary Worker';
-  return {
-    rawDesignation,
-    category: normalizeCategory(rawDesignation),
-  };
+    override?.category ||
+    String(dbDesignation ?? '').trim() ||
+    'Sanitary Worker';
+  const category = override?.category ?? normalizeCategory(rawDesignation);
+  const gender = override?.gender ?? normalizeGender(dbGender);
+
+  return { rawDesignation, category, gender };
 }
 
 function saveCachedDataset(dataset: AttendanceDataset): void {
@@ -125,15 +175,18 @@ function loadCachedDataset(): AttendanceDataset | null {
     if (!Array.isArray(parsed.records) || parsed.records.length === 0) {
       return null;
     }
-    const overrides = readCategoryOverrides();
+    const overrides = readEmployeeOverrides();
     const records = parsed.records.map((rec) => {
       const override = overrides[rec.employee_code];
       if (!override) return rec;
-      const dailyWage = getDailyWageByCategory(override);
+      const category = override.category ?? rec.category;
+      const gender = override.gender ?? rec.gender;
+      const dailyWage = getDailyWageByCategory(category);
       return {
         ...rec,
-        category: override,
-        raw_designation: override,
+        category,
+        gender,
+        raw_designation: override.category ?? rec.raw_designation,
         daily_wage_inr: dailyWage,
         daily_lop_deduction_inr: Math.round(rec.lop_days * dailyWage),
       };
@@ -172,7 +225,7 @@ function loadCachedDataset(): AttendanceDataset | null {
 }
 
 function buildOfflineDefaultDataset(statusMessage: string): AttendanceDataset {
-  const overrides = readCategoryOverrides();
+  const overrides = readEmployeeOverrides();
   const sampleDate = new Date().toISOString().slice(0, 10) || DEFAULT_CLC_DATE;
   const seedWorkers: {
     code: string;
@@ -196,7 +249,8 @@ function buildOfflineDefaultDataset(statusMessage: string): AttendanceDataset {
   ];
 
   const records: AttendanceRecord[] = seedWorkers.map((w, idx) => {
-    const category = overrides[w.code] ?? w.category;
+    const category = overrides[w.code]?.category ?? w.category;
+    const gender = overrides[w.code]?.gender ?? w.gender;
     const dailyWage = getDailyWageByCategory(category);
     const lopDays = calculateLopDays(w.status);
     return {
@@ -205,7 +259,7 @@ function buildOfflineDefaultDataset(statusMessage: string): AttendanceDataset {
       division: w.division,
       name: w.name,
       category,
-      gender: w.gender,
+      gender,
       date: sampleDate,
       in_time: w.inTime,
       out_time: w.outTime,
@@ -282,23 +336,48 @@ function parseIsoWallClock(isoDateTime: string): {
   date: string;
   time12: string;
   minutesOfDay: number;
+  secondsOfDay: number;
+  timestampMs: number;
 } {
-  const match = String(isoDateTime ?? '').match(
-    /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/
+  const raw = String(isoDateTime ?? '');
+  const match = raw.match(
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/
   );
   if (!match) {
-    return { date: DEFAULT_CLC_DATE, time12: '--:--', minutesOfDay: 0 };
+    const parsedFallback = Date.parse(raw);
+    return {
+      date: DEFAULT_CLC_DATE,
+      time12: '--:--',
+      minutesOfDay: 0,
+      secondsOfDay: 0,
+      timestampMs: Number.isNaN(parsedFallback) ? 0 : parsedFallback,
+    };
   }
-  const date = match[1];
-  const h24 = Number(match[2]);
-  const mins = Number(match[3]);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = `${match[1]}-${match[2]}-${match[3]}`;
+  const h24 = Number(match[4]);
+  const mins = Number(match[5]);
+  const secs = match[6] ? Number(match[6]) : 0;
   const period = h24 >= 12 ? 'PM' : 'AM';
   const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
   const time12 = `${String(h12).padStart(2, '0')}:${String(mins).padStart(
     2,
     '0'
   )} ${period}`;
-  return { date, time12, minutesOfDay: h24 * 60 + mins };
+  const parsedMs = Date.parse(raw);
+  const timestampMs = Number.isNaN(parsedMs)
+    ? Date.UTC(year, month - 1, day, h24, mins, secs)
+    : parsedMs;
+
+  return {
+    date,
+    time12,
+    minutesOfDay: h24 * 60 + mins,
+    secondsOfDay: h24 * 3600 + mins * 60 + secs,
+    timestampMs,
+  };
 }
 
 function mapVerifyCodeToMethod(c5: unknown): AttendanceMethod {
@@ -309,10 +388,29 @@ function mapVerifyCodeToMethod(c5: unknown): AttendanceMethod {
   return 'Finger';
 }
 
-function inferShiftFromMinutes(minutesOfDay: number): WorkerShift {
-  if (minutesOfDay >= 22 * 60 || minutesOfDay < 6 * 60) return 'Shift C';
-  if (minutesOfDay >= 14 * 60) return 'Shift B';
-  return 'Shift A';
+function getEmployeeLookupKeys(raw: unknown): string[] {
+  if (raw === null || raw === undefined) return [];
+  const trimmed = String(raw).trim();
+  if (!trimmed) return [];
+  const keys = new Set<string>([trimmed]);
+  const stripped = trimmed.replace(/^0+/, '');
+  const canonical = stripped || '0';
+  keys.add(canonical);
+  if (/^\d+$/.test(canonical)) {
+    keys.add(canonical.padStart(6, '0'));
+  }
+  return Array.from(keys);
+}
+
+function findEmployeeByCode(
+  empByCode: Map<string, EttlEmployeeRow>,
+  rawCode: unknown
+): EttlEmployeeRow | undefined {
+  for (const key of getEmployeeLookupKeys(rawCode)) {
+    const found = empByCode.get(key);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 const DEVICE_ID_TO_DIVISION: Record<number, DivisionNumber> = {
@@ -323,6 +421,16 @@ const DEVICE_ID_TO_DIVISION: Record<number, DivisionNumber> = {
   26: 5,
   25: 6,
   21: 7,
+};
+
+const DEVICE_SERIAL_TO_DIVISION: Record<string, DivisionNumber> = {
+  RAG8263801467: 1,
+  RAG8263801722: 2,
+  RAG8263801713: 3,
+  RAG8263801736: 4,
+  RAG8263200131: 5,
+  RAG8263801724: 6,
+  RAG8263801720: 7,
 };
 
 const DEVICE_NAME_RULES: { pattern: RegExp; division: DivisionNumber }[] = [
@@ -340,10 +448,6 @@ function resolveDivision(
   device: EttlDeviceRow | undefined,
   dept: EttlDepartmentRow | undefined
 ): DivisionNumber {
-  if (device && DEVICE_ID_TO_DIVISION[device.DeviceId]) {
-    return DEVICE_ID_TO_DIVISION[device.DeviceId];
-  }
-
   const deviceText = `${device?.DeviceFName ?? ''} ${device?.DeviceSName ?? ''} ${
     device?.DeviceLocation ?? ''
   }`;
@@ -352,6 +456,17 @@ function resolveDivision(
   );
   if (matchedRule) {
     return matchedRule.division;
+  }
+
+  const serial = String(device?.SerialNumber ?? '')
+    .trim()
+    .toUpperCase();
+  if (serial && DEVICE_SERIAL_TO_DIVISION[serial]) {
+    return DEVICE_SERIAL_TO_DIVISION[serial];
+  }
+
+  if (device && DEVICE_ID_TO_DIVISION[device.DeviceId]) {
+    return DEVICE_ID_TO_DIVISION[device.DeviceId];
   }
   if (/[1-7]/.test(deviceText)) {
     return normalizeDivision(deviceText, 1);
@@ -390,6 +505,7 @@ class BiometricApiService {
     try {
       const response = await fetch(`${API_FETCH_BASE}${path}`, {
         ...init,
+        cache: 'no-store',
         headers: {
           ...this.getHeaders(),
           ...(init?.headers ?? {}),
@@ -420,47 +536,96 @@ class BiometricApiService {
     return Array.isArray(data.rows) ? data.rows : [];
   }
 
-  async updateWorkerCategory(
+  async updateEmployeeProfile(
     employeeCode: string,
-    newCategory: WorkerCategory
+    updates: {
+      name?: string;
+      category?: WorkerCategory;
+      gender?: WorkerGender;
+    }
   ): Promise<{ persistedToDb: boolean; errorMessage?: string }> {
-    if (!WORK_CATEGORIES.includes(newCategory)) {
-      throw new Error(`Unsupported work category: ${newCategory}`);
+    const setParts: string[] = [];
+    const esc = (val: string) => val.replace(/'/g, "''");
+
+    if (updates.name !== undefined && updates.name.trim()) {
+      setParts.push(`EmployeeName = '${esc(updates.name.trim())}'`);
     }
 
-    const trimmedCode = String(employeeCode ?? '').trim();
-    const paddedCode = normalizeEmployeeCode(trimmedCode, 0);
-    const numericCode = trimmedCode.replace(/^0+/, '') || paddedCode;
+    if (updates.category !== undefined) {
+      if (!WORK_CATEGORIES.includes(updates.category)) {
+        throw new Error(`Unsupported work category: ${updates.category}`);
+      }
+      setParts.push(`Designation = '${esc(updates.category)}'`);
+    }
 
-    // Persist locally first so category changes survive refreshes even if API is read-only
-    saveCategoryOverride(paddedCode, newCategory);
+    if (updates.gender !== undefined) {
+      if (!WORKER_GENDERS.includes(updates.gender)) {
+        throw new Error(`Unsupported gender: ${updates.gender}`);
+      }
+      setParts.push(`Gender = '${esc(updates.gender)}'`);
+    }
+
+    if (setParts.length === 0) {
+      return { persistedToDb: true };
+    }
+
+    const lookupKeys = getEmployeeLookupKeys(employeeCode);
+    const paddedCode = normalizeEmployeeCode(employeeCode, 0);
+    const strippedCode = String(employeeCode ?? '')
+      .trim()
+      .replace(/^0+/, '');
+    const allKeys = Array.from(
+      new Set([
+        ...lookupKeys,
+        paddedCode,
+        ...(strippedCode ? [strippedCode] : []),
+      ])
+    );
+
+    const whereConditions: string[] = [];
+    for (const key of allKeys) {
+      const safeKey = esc(key);
+      whereConditions.push(`EmployeeCode = '${safeKey}'`);
+      whereConditions.push(`EmployeeCodeInDevice = '${safeKey}'`);
+    }
+    if (/^\d+$/.test(strippedCode || paddedCode)) {
+      const numericId = Number(strippedCode || paddedCode);
+      if (Number.isSafeInteger(numericId)) {
+        whereConditions.push(`EmployeeId = ${numericId}`);
+      }
+    }
 
     if (!isConfiguredApiKey(API_KEY)) {
+      saveEmployeeOverride(allKeys, updates);
       return {
         persistedToDb: false,
-        errorMessage: 'API key missing; saved to local overrides.',
+        errorMessage: 'API key missing; saved to local browser storage.',
       };
     }
 
-    const esc = (val: string) => val.replace(/'/g, "''");
-    const sql = `UPDATE Employees SET Designation = '${esc(
-      newCategory
-    )}' WHERE EmployeeCode = '${esc(paddedCode)}' OR EmployeeCodeInDevice = '${esc(
-      paddedCode
-    )}' OR EmployeeCode = '${esc(numericCode)}' OR EmployeeCodeInDevice = '${esc(
-      numericCode
-    )}'`;
+    const sql = `UPDATE Employees SET ${setParts.join(
+      ', '
+    )} WHERE ${whereConditions.join(' OR ')}`;
 
     try {
       await this.runQuery(sql);
+      clearEmployeeOverride(allKeys, updates);
       return { persistedToDb: true };
     } catch (err) {
+      saveEmployeeOverride(allKeys, updates);
       return {
         persistedToDb: false,
         errorMessage:
           err instanceof Error ? err.message : 'Database update failed',
       };
     }
+  }
+
+  async updateWorkerCategory(
+    employeeCode: string,
+    newCategory: WorkerCategory
+  ): Promise<{ persistedToDb: boolean; errorMessage?: string }> {
+    return this.updateEmployeeProfile(employeeCode, { category: newCategory });
   }
 
   private async fetchDeviceLogRows(
@@ -482,12 +647,12 @@ class BiometricApiService {
   private async fetchEmployeeRows(): Promise<EttlEmployeeRow[]> {
     // Select lightweight columns via /query first to avoid downloading multi-MB binary photo blobs
     const sql =
-      'SELECT TOP 500 EmployeeId, EmployeeName, EmployeeCode, EmployeeCodeInDevice, Gender, DepartmentId, Designation, Division, ContactNo, Status FROM Employees';
+      'SELECT TOP 2000 EmployeeId, EmployeeName, EmployeeCode, EmployeeCodeInDevice, Gender, DepartmentId, Designation, Division, ContactNo, Status FROM Employees';
     try {
       return await this.runQuery<EttlEmployeeRow>(sql);
     } catch {
       const fallbackRes = await this.requestJson<{ rows?: EttlEmployeeRow[] }>(
-        '/tables/Employees?limit=500'
+        '/tables/Employees?limit=2000'
       );
       return fallbackRes.rows ?? [];
     }
@@ -530,7 +695,7 @@ class BiometricApiService {
 
     const devices = devicesRes.rows ?? [];
     const departments = departmentsRes.rows ?? [];
-    const categoryOverrides = readCategoryOverrides();
+    const employeeOverrides = readEmployeeOverrides();
 
     const deviceMap = new Map<number, EttlDeviceRow>();
     for (const d of devices) {
@@ -544,12 +709,16 @@ class BiometricApiService {
 
     const empByCode = new Map<string, EttlEmployeeRow>();
     for (const emp of employees) {
-      const code = String(
-        emp.EmployeeCodeInDevice ?? emp.EmployeeCode ?? emp.EmployeeId
-      ).trim();
-      empByCode.set(code, emp);
-      if (emp.EmployeeCode) {
-        empByCode.set(String(emp.EmployeeCode).trim(), emp);
+      for (const candidate of [
+        emp.EmployeeCodeInDevice,
+        emp.EmployeeCode,
+        emp.EmployeeId,
+      ]) {
+        for (const key of getEmployeeLookupKeys(candidate)) {
+          if (!empByCode.has(key)) {
+            empByCode.set(key, emp);
+          }
+        }
       }
     }
 
@@ -581,42 +750,73 @@ class BiometricApiService {
     for (const [key, dayPunches] of punchesByUserDate.entries()) {
       const [userId, date] = key.split('__');
 
-      dayPunches.sort((a, b) => a.LogDate.localeCompare(b.LogDate));
-      const firstPunch = dayPunches[0];
-      const lastPunch = dayPunches[dayPunches.length - 1];
+      dayPunches.sort((a, b) => {
+        const diff =
+          parseIsoWallClock(a.LogDate).timestampMs -
+          parseIsoWallClock(b.LogDate).timestampMs;
+        return diff !== 0 ? diff : a.DeviceLogId - b.DeviceLogId;
+      });
 
+      const firstPunch = dayPunches[0];
       const firstWall = parseIsoWallClock(firstPunch.LogDate);
+
+      // Filter out accidental duplicate scans within 60 seconds of first punch or previous valid punch
+      const validPunches: EttlDeviceLogRow[] = [firstPunch];
+      let prevValidTsMs = firstWall.timestampMs;
+
+      for (let i = 1; i < dayPunches.length; i++) {
+        const punch = dayPunches[i];
+        const tsMs = parseIsoWallClock(punch.LogDate).timestampMs;
+        if (
+          tsMs - firstWall.timestampMs > DUPLICATE_PUNCH_COOLDOWN_MS &&
+          tsMs - prevValidTsMs > DUPLICATE_PUNCH_COOLDOWN_MS
+        ) {
+          validPunches.push(punch);
+          prevValidTsMs = tsMs;
+        }
+      }
+
+      const hasSeparateOut = validPunches.length > 1;
+      const lastPunch = validPunches[validPunches.length - 1];
       const lastWall = parseIsoWallClock(lastPunch.LogDate);
 
       const inTime = firstWall.time12;
-      const hasSeparateOut =
-        dayPunches.length > 1 &&
-        lastWall.minutesOfDay !== firstWall.minutesOfDay;
       const outTime = hasSeparateOut ? lastWall.time12 : '--:--';
 
-      const emp = empByCode.get(userId);
+      const emp = findEmployeeByCode(empByCode, userId);
       const device = deviceMap.get(firstPunch.DeviceId);
       const dept = emp?.DepartmentId ? deptMap.get(emp.DepartmentId) : undefined;
 
       const paddedCode = normalizeEmployeeCode(
-        emp?.EmployeeCode ?? userId,
+        emp?.EmployeeCode ?? emp?.EmployeeCodeInDevice ?? userId,
         100000 + serial
       );
 
       if (date === latestDate) {
-        matchedCodesOnLatestDate.add(userId);
-        matchedCodesOnLatestDate.add(paddedCode);
+        for (const matchedKey of [
+          ...getEmployeeLookupKeys(userId),
+          ...getEmployeeLookupKeys(paddedCode),
+          ...getEmployeeLookupKeys(emp?.EmployeeCode),
+          ...getEmployeeLookupKeys(emp?.EmployeeCodeInDevice),
+          ...getEmployeeLookupKeys(emp?.EmployeeId),
+        ]) {
+          matchedCodesOnLatestDate.add(matchedKey);
+        }
       }
 
       const division = resolveDivision(emp, device, dept);
       const name = normalizeName(emp?.EmployeeName) || `Employee #${userId}`;
-      const { rawDesignation, category } = resolveWorkerCategory(
-        paddedCode,
-        userId,
+      const { rawDesignation, category, gender } = resolveWorkerProfile(
+        [
+          ...getEmployeeLookupKeys(paddedCode),
+          ...getEmployeeLookupKeys(userId),
+          ...getEmployeeLookupKeys(emp?.EmployeeCode),
+          ...getEmployeeLookupKeys(emp?.EmployeeCodeInDevice),
+        ],
         emp?.Designation,
-        categoryOverrides
+        emp?.Gender,
+        employeeOverrides
       );
-      const gender = normalizeGender(emp?.Gender);
       const method = mapVerifyCodeToMethod(lastPunch.C5 ?? firstPunch.C5);
       const totalDuration = calculateTotalDuration(inTime, outTime);
       const statusCode: AttendanceStatusCode = 'P';
@@ -636,7 +836,8 @@ class BiometricApiService {
         attendance_method: method,
         total_duration: totalDuration,
         log_id: `DB-${firstPunch.DeviceLogId}-${userId}`,
-        shift: inferShiftFromMinutes(firstWall.minutesOfDay),
+        lastPunchTimestamp: lastPunch.LogDate,
+        shift: 'Shift A',
         raw_designation: rawDesignation,
         cell_number: emp?.ContactNo ? String(emp.ContactNo).trim() : undefined,
         status_code: statusCode,
@@ -645,9 +846,16 @@ class BiometricApiService {
         lop_days: lopDays,
         daily_lop_deduction_inr: Math.round(lopDays * dailyWage),
         verified_by: device?.DeviceFName?.trim() || 'Biometric Device',
-        remarks: `${dayPunches.length} device punch(es) via ${
-          device?.DeviceFName?.trim() || `Device #${firstPunch.DeviceId}`
-        }`,
+        remarks:
+          validPunches.length < dayPunches.length
+            ? `${validPunches.length} valid punch(es) (${
+                dayPunches.length - validPunches.length
+              } duplicate scan(s) within 60s ignored) via ${
+                device?.DeviceFName?.trim() || `Device #${firstPunch.DeviceId}`
+              }`
+            : `${validPunches.length} device punch(es) via ${
+                device?.DeviceFName?.trim() || `Device #${firstPunch.DeviceId}`
+              }`,
       });
 
       serial++;
@@ -659,25 +867,33 @@ class BiometricApiService {
         emp.EmployeeCodeInDevice ?? emp.EmployeeCode ?? emp.EmployeeId
       ).trim();
       const paddedCode = normalizeEmployeeCode(
-        emp.EmployeeCode ?? rawUserCode,
+        emp.EmployeeCode ?? emp.EmployeeCodeInDevice ?? rawUserCode,
         100000 + serial
       );
-      if (
-        matchedCodesOnLatestDate.has(rawUserCode) ||
-        matchedCodesOnLatestDate.has(paddedCode)
-      ) {
+      const alreadyMatched = [
+        ...getEmployeeLookupKeys(rawUserCode),
+        ...getEmployeeLookupKeys(paddedCode),
+        ...getEmployeeLookupKeys(emp.EmployeeCode),
+        ...getEmployeeLookupKeys(emp.EmployeeCodeInDevice),
+        ...getEmployeeLookupKeys(emp.EmployeeId),
+      ].some((key) => matchedCodesOnLatestDate.has(key));
+      if (alreadyMatched) {
         continue;
       }
 
       const dept = emp.DepartmentId ? deptMap.get(emp.DepartmentId) : undefined;
       const division = resolveDivision(emp, undefined, dept);
-      const { rawDesignation, category } = resolveWorkerCategory(
-        paddedCode,
-        rawUserCode,
+      const { rawDesignation, category, gender } = resolveWorkerProfile(
+        [
+          ...getEmployeeLookupKeys(paddedCode),
+          ...getEmployeeLookupKeys(rawUserCode),
+          ...getEmployeeLookupKeys(emp.EmployeeCode),
+          ...getEmployeeLookupKeys(emp.EmployeeCodeInDevice),
+        ],
         emp.Designation,
-        categoryOverrides
+        emp.Gender,
+        employeeOverrides
       );
-      const gender = normalizeGender(emp.Gender);
       const dailyWage = getDailyWageByCategory(category);
 
       records.push({
@@ -708,18 +924,25 @@ class BiometricApiService {
       serial++;
     }
 
+    const sortedRecords = sortRecordsByLatestPunchDesc(records).map(
+      (rec, idx) => ({
+        ...rec,
+        s_no: idx + 1,
+      })
+    );
+
     const users = buildDefaultUsers();
-    const monthlyApprovals = buildApprovalsFromRecords(records);
+    const monthlyApprovals = buildApprovalsFromRecords(sortedRecords);
     const availableDates = Array.from(
-      new Set(records.map((r) => r.date))
+      new Set(sortedRecords.map((r) => r.date))
     ).sort((a, b) => b.localeCompare(a));
     const availableDivisions = Array.from(
-      new Set(records.map((r) => r.division))
+      new Set(sortedRecords.map((r) => r.division))
     ).sort((a, b) => a - b);
 
     const dataset: AttendanceDataset = {
       users,
-      records,
+      records: sortedRecords,
       monthlyApprovals,
       latestDate: availableDates[0] ?? DEFAULT_CLC_DATE,
       availableDates:
@@ -732,7 +955,7 @@ class BiometricApiService {
       }),
       sourceFile: `${BASE_URL}/tables/${activeLogTable}`,
       dataSourceMode: 'api',
-      dataSourceMessage: `Connected to Database (${BASE_URL} • ${activeLogTable}) — ${records.length} attendance rows loaded from ${rawDeviceLogs.length} device punches`,
+      dataSourceMessage: `Connected to Database (${BASE_URL} • ${activeLogTable}) — ${sortedRecords.length} attendance rows loaded from ${rawDeviceLogs.length} device punches`,
     };
 
     saveCachedDataset(dataset);

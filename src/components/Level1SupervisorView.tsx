@@ -19,6 +19,7 @@ import type {
   UserRoleRecord,
 } from '../types/attendance';
 import { formatDisplayDate } from '../services/excelAttendanceService';
+import { sortRecordsByLatestPunchDesc } from '../utils/attendanceHelpers';
 import { AppShell, type SidebarNavItem } from './AppShell';
 import { StatusBadge } from './StatusBadge';
 import { LogDetailsModal } from './LogDetailsModal';
@@ -31,12 +32,6 @@ interface Level1SupervisorViewProps {
   onOpenReports: () => void;
   onSignOut: () => void;
 }
-
-const SHIFT_HOURS: Record<string, string> = {
-  'Shift A': '06:00 AM - 02:00 PM',
-  'Shift B': '02:00 PM - 10:00 PM',
-  'Shift C': '10:00 PM - 06:00 AM',
-};
 
 export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
   user,
@@ -57,7 +52,6 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
   );
 
   const supervisorDivision = user.assigned_division;
-  const supervisorShift = user.assigned_shift;
 
   const scopedRecords = useMemo(() => {
     return dataset.records.filter((rec) => {
@@ -101,7 +95,7 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
   };
 
   const filteredLiveRecords = useMemo(
-    () => filterRows(liveRecords),
+    () => sortRecordsByLatestPunchDesc(filterRows(liveRecords)),
     [liveRecords, selectedCategory, selectedGender, selectedMethod, searchQuery]
   );
 
@@ -110,7 +104,7 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
       historyDateFilter === 'ALL'
         ? scopedRecords
         : scopedRecords.filter((r) => r.date === historyDateFilter);
-    return filterRows(dateFiltered);
+    return sortRecordsByLatestPunchDesc(filterRows(dateFiltered));
   }, [
     scopedRecords,
     historyDateFilter,
@@ -123,7 +117,7 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
   const navItems: SidebarNavItem[] = [
     {
       id: 'live',
-      label: 'Today Shift Attendance',
+      label: 'Today Full-Day Attendance',
       icon: <Activity className="h-4 w-4" />,
       badge: liveRecords.length,
     },
@@ -140,7 +134,6 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
     },
   ];
 
-  const shiftWindow = SHIFT_HOURS[supervisorShift] ?? '06:00 AM - 02:00 PM';
   const divisionLabel =
     supervisorDivision === 'All'
       ? 'All Divisions'
@@ -179,13 +172,13 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
               </td>
             </tr>
           ) : (
-            rows.map((rec) => (
+            rows.map((rec, idx) => (
               <tr
                 key={rec.log_id}
                 className="hover:bg-[#EFF6FF]/70 transition-colors"
               >
                 <td className="py-3.5 px-4 font-semibold text-[#0F172A]">
-                  {rec.s_no}
+                  {idx + 1}
                 </td>
                 <td className="py-3.5 px-4 font-mono font-bold text-[#1D4ED8]">
                   {rec.employee_code}
@@ -254,7 +247,7 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
     <AppShell
       pageTitle={`Biometric Attendance - ${soRoleLabel} View`}
       user={user}
-      profileSubtitle={`${soRoleLabel} • ${divisionLabel} - ${supervisorShift}`}
+      profileSubtitle={`${soRoleLabel} • ${divisionLabel}`}
       navItems={navItems}
       activeNavId={activeNav}
       onSelectNav={(id) => {
@@ -288,19 +281,19 @@ export const Level1SupervisorView: React.FC<Level1SupervisorViewProps> = ({
         </button>
       }
     >
-          {/* Live Shift / Division Pill */}
+          {/* Full-Day Division Banner */}
           <div className="bg-white rounded-xl border border-blue-200 px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
             <div className="inline-flex items-center gap-2.5 px-3.5 sm:px-4 py-1.5 rounded-xl sm:rounded-full bg-[#DBEAFE] text-[#0F172A] text-sm font-bold border border-blue-300">
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse shrink-0" />
               <span>
-                {supervisorShift} | {divisionLabel} • Duty Hours ({shiftWindow})
+                {divisionLabel} • Full-Day Total Data (00:00 – 23:59)
               </span>
             </div>
 
             <div className="text-sm text-slate-700 font-medium">
-              Showing workers for{' '}
-              <span className="font-bold text-[#0F172A]">{divisionLabel}</span> •{' '}
-              <span className="font-bold text-[#1D4ED8]">{supervisorShift}</span>
+              Showing all workers for{' '}
+              <span className="font-bold text-[#0F172A]">{divisionLabel}</span>{' '}
+              • <span className="font-bold text-[#1D4ED8]">Full Day</span>
             </div>
           </div>
 

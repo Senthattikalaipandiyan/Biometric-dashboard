@@ -1,21 +1,16 @@
 import React from 'react';
 import { Clock, Fingerprint, ScanFace, UserCheck, X } from 'lucide-react';
-import type { AttendanceRecord, WorkerCategory } from '../types/attendance';
+import type { AttendanceRecord } from '../types/attendance';
 import { formatDisplayDate, formatInr } from '../services/excelAttendanceService';
-import { WORK_CATEGORIES } from '../utils/attendanceHelpers';
 import { StatusBadge } from './StatusBadge';
 
 interface LogDetailsModalProps {
   record: AttendanceRecord | null;
-  canEditCategory?: boolean;
-  onChangeCategory?: (employeeCode: string, newCategory: WorkerCategory) => void;
   onClose: () => void;
 }
 
 export const LogDetailsModal: React.FC<LogDetailsModalProps> = ({
   record,
-  canEditCategory = false,
-  onChangeCategory,
   onClose,
 }) => {
   if (!record) return null;
@@ -82,10 +77,10 @@ export const LogDetailsModal: React.FC<LogDetailsModalProps> = ({
 
             <div className="p-3.5 rounded-xl border border-slate-200 bg-white">
               <span className="text-xs font-semibold text-slate-600 block">
-                Division &amp; Shift
+                Division
               </span>
               <span className="font-bold text-[#0F172A] text-[15px] mt-0.5 block">
-                Division {record.division} • {record.shift}
+                Division {record.division}
               </span>
             </div>
 
@@ -93,29 +88,9 @@ export const LogDetailsModal: React.FC<LogDetailsModalProps> = ({
               <span className="text-xs font-semibold text-slate-600 block">
                 Work Category
               </span>
-              {canEditCategory && onChangeCategory ? (
-                <select
-                  aria-label="Edit Worker Category"
-                  value={record.category}
-                  onChange={(e) =>
-                    onChangeCategory(
-                      record.employee_code,
-                      e.target.value as WorkerCategory
-                    )
-                  }
-                  className="mt-1 w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-[#EFF6FF]/60 text-[15px] font-bold text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
-                >
-                  {WORK_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="font-bold text-[#0F172A] text-[15px] mt-0.5 block">
-                  {record.category}
-                </span>
-              )}
+              <span className="font-bold text-[#0F172A] text-[15px] mt-0.5 block">
+                {record.category}
+              </span>
             </div>
 
             <div className="p-3.5 rounded-xl border border-slate-200 bg-white">
